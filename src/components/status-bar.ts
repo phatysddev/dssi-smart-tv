@@ -1,0 +1,282 @@
+import { LitElement, css, html } from "lit";
+import { customElement, property, state } from "lit/decorators.js";
+import type { AudioStatus } from "../ipc.ts";
+import { shadowResetStyles } from "../styles/shared.ts";
+
+@customElement("status-bar")
+export class StatusBar extends LitElement {
+  @property({ type: Object })
+  audio: AudioStatus = { volume: 70, muted: false, sinks: [] };
+
+  @property({ type: Boolean })
+  audioFocused = false;
+
+  @property({ type: Boolean })
+  exitFocused = false;
+
+  @state()
+  private timeText = "";
+
+  @state()
+  private dateText = "";
+
+  private clockTimer: number | null = null;
+
+  static styles = [
+    shadowResetStyles,
+    css`
+      :host {
+        display: block;
+      }
+
+      .topbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+
+      .wordmark {
+        font-size: 15px;
+        font-weight: 600;
+        letter-spacing: 0.22em;
+        color: var(--text-2);
+        text-transform: uppercase;
+      }
+
+      .topbar-right {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+      }
+
+      .pill-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        height: 44px;
+        padding: 0 18px;
+        border-radius: 999px;
+        background: var(--surface);
+        border: 1px solid var(--hairline);
+        color: var(--text-1);
+        font-family: inherit;
+        font-size: 14px;
+        font-weight: 500;
+        cursor: var(--cursor-pointer, pointer);
+        outline: none;
+        backdrop-filter: blur(24px);
+        -webkit-backdrop-filter: blur(24px);
+        transition:
+          transform 280ms var(--ease-out),
+          background 180ms ease,
+          border-color 180ms ease,
+          color 180ms ease,
+          box-shadow 280ms ease;
+      }
+
+      .pill-btn:hover {
+        background: var(--surface-hover);
+      }
+
+      .pill-btn.is-focused {
+        transform: scale(1.06);
+        background: var(--text-1);
+        border-color: var(--text-1);
+        color: #08080a;
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+      }
+
+      .pill-btn .sink-short {
+        color: var(--text-2);
+        font-weight: 400;
+        transition: color 180ms ease;
+      }
+
+      .pill-btn.is-focused .sink-short {
+        color: rgba(8, 8, 10, 0.62);
+      }
+
+      .icon-btn {
+        width: 44px;
+        padding: 0;
+        justify-content: center;
+      }
+
+      .clock {
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+        margin-left: 10px;
+        padding-left: 18px;
+        border-left: 1px solid var(--hairline);
+      }
+
+      .clock-time {
+        font-size: 24px;
+        font-weight: 500;
+        letter-spacing: -0.02em;
+        font-variant-numeric: tabular-nums;
+        color: var(--text-1);
+      }
+
+      .clock-date {
+        font-size: 14px;
+        font-weight: 400;
+        color: var(--text-2);
+      }
+
+      @media (max-width: 780px) {
+        .clock-date {
+          display: none;
+        }
+      }
+    `,
+  ];
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    this.updateClock();
+    this.clockTimer = window.setInterval(() => this.updateClock(), 1000);
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    if (this.clockTimer !== null) {
+      window.clearInterval(this.clockTimer);
+      this.clockTimer = null;
+    }
+  }
+
+  private updateClock(): void {
+    const now = new Date();
+    this.timeText = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+    try {
+      this.dateText = now.toLocaleDateString("th-TH", {
+        weekday: "short",
+        day: "numeric",
+        month: "short",
+      });
+    } catch {
+      this.dateText = "";
+    }
+  }
+
+  private get activeSinkShort(): string {
+    const active = this.audio.sinks.find((s) => s.isDefault) ?? this.audio.sinks[0];
+    return active?.short ?? "Audio";
+  }
+
+  private handleHover(col: 0 | 1): void {
+    this.dispatchEvent(
+      new CustomEvent("focus-target", {
+        detail: { row: 0, col },
+        bubbles: true,
+        composed: true,
+      }),
+    );
+  }
+
+  private handleAudioClick(e: Event): void {
+    e.stopPropagation();
+    (e.currentTarget as HTMLElement | null)?.blur();
+    this.dispatchEvent(new CustomEvent("open-audio", { bubbles: true, composed: true }));
+  }
+
+  private handleExitClick(e: Event): void {
+    e.stopPropagation();
+    (e.currentTarget as HTMLElement | null)?.blur();
+    this.dispatchEvent(new CustomEvent("open-exit", { bubbles: true, composed: true }));
+  }
+
+  render() {
+    const isMuted = this.audio.muted || this.audio.volume === 0;
+    const volLabel = this.audio.muted ? "ปิดเสียง" : `${this.audio.volume}%`;
+
+    return html`
+      <header class="topbar">
+        <div class="wordmark">DSSI TV</div>
+
+        <div class="topbar-right">
+          <button
+            class="pill-btn ${this.audioFocused ? "is-focused" : ""}"
+            type="button"
+            tabindex="-1"
+            aria-label="Audio"
+            @mouseenter=${() => this.handleHover(0)}
+            @click=${this.handleAudioClick}
+          >
+            ${isMuted
+              ? html`
+                  <svg
+                    width="17"
+                    height="17"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                    <line x1="23" y1="9" x2="17" y2="15"></line>
+                    <line x1="17" y1="9" x2="23" y2="15"></line>
+                  </svg>
+                `
+              : html`
+                  <svg
+                    width="17"
+                    height="17"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                    <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                    <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+                  </svg>
+                `}
+            <span>${volLabel}</span>
+            <span class="sink-short">${this.activeSinkShort}</span>
+          </button>
+
+          <button
+            class="pill-btn icon-btn ${this.exitFocused ? "is-focused" : ""}"
+            type="button"
+            tabindex="-1"
+            aria-label="Exit"
+            @mouseenter=${() => this.handleHover(1)}
+            @click=${this.handleExitClick}
+          >
+            <svg
+              width="17"
+              height="17"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path>
+              <line x1="12" y1="2" x2="12" y2="12"></line>
+            </svg>
+          </button>
+
+          <div class="clock">
+            <span class="clock-time">${this.timeText}</span>
+            <span class="clock-date">${this.dateText}</span>
+          </div>
+        </div>
+      </header>
+    `;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "status-bar": StatusBar;
+  }
+}

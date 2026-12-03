@@ -1,0 +1,1373 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DSSI Smart TV</title>
+  <style>
+    :root {
+      --bg: #08080a;
+      --surface: rgba(255, 255, 255, 0.045);
+      --surface-hover: rgba(255, 255, 255, 0.08);
+      --surface-active: rgba(255, 255, 255, 0.12);
+      --hairline: rgba(255, 255, 255, 0.09);
+      --text-1: #f5f5f7;
+      --text-2: rgba(245, 245, 247, 0.56);
+      --text-3: rgba(245, 245, 247, 0.34);
+      --ambient-rgb: 220, 38, 38;
+      --ambient-alpha: 0.13;
+      --ease-out: cubic-bezier(0.19, 1, 0.22, 1);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text-1);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "Noto Sans Thai", "Segoe UI", sans-serif;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+
+    /* NFR-2: Cursor Auto-Hide after 3s idle */
+    body.cursor-hidden,
+    body.cursor-hidden * {
+      cursor: none !important;
+    }
+
+    /* Subtle Cinema Ambient Light */
+    .ambient {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      background:
+        radial-gradient(65% 50% at 50% 48%, rgba(var(--ambient-rgb), var(--ambient-alpha)), transparent 75%),
+        radial-gradient(100% 80% at 50% 0%, rgba(255, 255, 255, 0.025), transparent 60%);
+      transition: background 600ms ease;
+    }
+
+    /* Main 10-Foot Viewport */
+    .shell {
+      position: relative;
+      z-index: 1;
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: clamp(28px, 4vh, 52px) clamp(36px, 5.5vw, 84px);
+    }
+
+    /* FR-1.2 Top Status Bar */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .wordmark {
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: 0.22em;
+      color: var(--text-2);
+      text-transform: uppercase;
+    }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .pill-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      height: 44px;
+      padding: 0 18px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--hairline);
+      color: var(--text-1);
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
+      outline: none;
+      backdrop-filter: blur(24px);
+      -webkit-backdrop-filter: blur(24px);
+      transition: transform 280ms var(--ease-out), background 180ms ease, border-color 180ms ease, color 180ms ease, box-shadow 280ms ease;
+    }
+
+    .pill-btn:hover {
+      background: var(--surface-hover);
+    }
+
+    .pill-btn.is-focused {
+      transform: scale(1.06);
+      background: var(--text-1);
+      border-color: var(--text-1);
+      color: #08080a;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    }
+
+    .pill-btn .sink-short {
+      color: var(--text-2);
+      font-weight: 400;
+      transition: color 180ms ease;
+    }
+
+    .pill-btn.is-focused .sink-short {
+      color: rgba(8, 8, 10, 0.62);
+    }
+
+    .icon-btn {
+      width: 44px;
+      padding: 0;
+      justify-content: center;
+    }
+
+    .clock {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      margin-left: 10px;
+      padding-left: 18px;
+      border-left: 1px solid var(--hairline);
+    }
+
+    .clock-time {
+      font-size: 24px;
+      font-weight: 500;
+      letter-spacing: -0.02em;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-1);
+    }
+
+    .clock-date {
+      font-size: 14px;
+      font-weight: 400;
+      color: var(--text-2);
+    }
+
+    /* Center Stage: App Tiles (FR-1.1) */
+    .stage {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .app-row {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(280px, 440px));
+      gap: clamp(28px, 4vw, 52px);
+      width: 100%;
+      max-width: 932px;
+      justify-content: center;
+    }
+
+    .app-tile {
+      position: relative;
+      aspect-ratio: 16 / 10;
+      border-radius: 26px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      outline: none;
+      overflow: hidden;
+      border: 1px solid var(--hairline);
+      background: #111114;
+      opacity: 0.72;
+      transform: scale(0.985);
+      transition:
+        transform 340ms var(--ease-out),
+        opacity 260ms ease,
+        box-shadow 340ms var(--ease-out),
+        border-color 220ms ease;
+    }
+
+    .app-tile[data-app="youtube"] {
+      background: radial-gradient(90% 90% at 50% 100%, rgba(255, 0, 51, 0.16), #121012 72%);
+    }
+
+    .app-tile[data-app="netflix"] {
+      background: radial-gradient(90% 90% at 50% 100%, rgba(229, 9, 20, 0.18), #101012 72%);
+    }
+
+    /* Specular glass edge */
+    .app-tile::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0) 38%);
+      opacity: 0;
+      transition: opacity 300ms ease;
+      pointer-events: none;
+    }
+
+    .app-tile.is-focused {
+      opacity: 1;
+      transform: scale(1.055);
+      border-color: rgba(255, 255, 255, 0.85);
+      box-shadow:
+        0 0 0 1px rgba(255, 255, 255, 0.85),
+        0 32px 72px rgba(0, 0, 0, 0.72),
+        0 12px 36px rgba(var(--ambient-rgb), 0.18);
+      z-index: 2;
+    }
+
+    .app-tile.is-focused::before {
+      opacity: 1;
+    }
+
+    .app-tile.is-locked {
+      opacity: 0.35;
+      pointer-events: none;
+    }
+
+    .tile-brand {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      transition: transform 340ms var(--ease-out), opacity 220ms ease;
+    }
+
+    .app-tile.is-focused .tile-brand {
+      transform: scale(1.03);
+    }
+
+    .app-tile.is-launching .tile-brand {
+      opacity: 0.18;
+      transform: scale(0.95);
+    }
+
+    .yt-wordmark {
+      font-size: clamp(32px, 3vw, 42px);
+      font-weight: 700;
+      letter-spacing: -0.035em;
+      color: #ffffff;
+    }
+
+    /* FR-1.4 Loading State */
+    .tile-loader {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 200ms ease;
+    }
+
+    .app-tile.is-launching .tile-loader {
+      opacity: 1;
+    }
+
+    .ring-spinner {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      border: 2.5px solid rgba(255, 255, 255, 0.16);
+      border-top-color: #ffffff;
+      animation: spin 750ms linear infinite;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .loader-text {
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--text-2);
+      letter-spacing: 0.01em;
+    }
+
+    /* Bottom Shortcut Hints (FR-1.2, FR-1.5, FR-2.5) */
+    .footer-hints {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+      color: var(--text-3);
+      letter-spacing: 0.01em;
+    }
+
+    .hint-group {
+      display: flex;
+      align-items: center;
+      gap: 22px;
+    }
+
+    .hint {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .key {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 22px;
+      padding: 0 7px;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      color: var(--text-2);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+    }
+
+    /* FR-3.2 Control Center Slide-Over (Audio) */
+    .scrim {
+      position: fixed;
+      inset: 0;
+      z-index: 20;
+      background: rgba(0, 0, 0, 0.45);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 240ms ease;
+    }
+
+    .scrim.is-open {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .audio-sheet {
+      position: fixed;
+      top: 24px;
+      right: 24px;
+      bottom: 24px;
+      width: min(390px, calc(100vw - 48px));
+      z-index: 25;
+      border-radius: 26px;
+      background: rgba(22, 22, 26, 0.88);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      backdrop-filter: blur(40px);
+      -webkit-backdrop-filter: blur(40px);
+      box-shadow: 0 28px 80px rgba(0, 0, 0, 0.65);
+      padding: 28px;
+      display: flex;
+      flex-direction: column;
+      gap: 28px;
+      transform: translateX(calc(100% + 40px));
+      transition: transform 340ms var(--ease-out);
+    }
+
+    .audio-sheet.is-open {
+      transform: translateX(0);
+    }
+
+    .sheet-title {
+      font-size: 20px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+
+    .section-label {
+      font-size: 12px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+      color: var(--text-3);
+      margin-bottom: 10px;
+    }
+
+    .vol-card {
+      padding: 18px;
+      border-radius: 18px;
+      background: rgba(255, 255, 255, 0.045);
+      border: 1.5px solid transparent;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      transition: border-color 180ms ease, background 180ms ease;
+    }
+
+    .vol-card.is-focused {
+      border-color: rgba(255, 255, 255, 0.85);
+      background: rgba(255, 255, 255, 0.08);
+    }
+
+    .vol-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .vol-value {
+      font-size: 26px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.02em;
+    }
+
+    .vol-mute-hint {
+      font-size: 12px;
+      color: var(--text-2);
+    }
+
+    .vol-track {
+      height: 8px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.12);
+      overflow: hidden;
+      cursor: pointer;
+    }
+
+    .vol-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: #ffffff;
+      transition: width 90ms ease;
+    }
+
+    .sink-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .sink-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 15px 16px;
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.035);
+      border: 1.5px solid transparent;
+      cursor: pointer;
+      transition: transform 200ms var(--ease-out), background 160ms ease, border-color 160ms ease;
+    }
+
+    .sink-row.is-focused {
+      transform: scale(1.02);
+      background: rgba(255, 255, 255, 0.1);
+      border-color: rgba(255, 255, 255, 0.85);
+    }
+
+    .sink-name {
+      font-size: 15px;
+      font-weight: 500;
+      color: var(--text-1);
+    }
+
+    .sink-check {
+      width: 18px;
+      height: 18px;
+      color: #ffffff;
+      opacity: 0;
+      transition: opacity 160ms ease;
+    }
+
+    .sink-row.is-active .sink-check {
+      opacity: 1;
+    }
+
+    .sheet-footer {
+      margin-top: auto;
+      font-size: 12px;
+      color: var(--text-3);
+      display: flex;
+      justify-content: space-between;
+    }
+
+    /* FR-1.5 Minimal Exit Dialog */
+    .dialog {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      z-index: 30;
+      width: min(380px, calc(100vw - 48px));
+      padding: 28px;
+      border-radius: 24px;
+      background: rgba(24, 24, 28, 0.92);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      backdrop-filter: blur(40px);
+      -webkit-backdrop-filter: blur(40px);
+      box-shadow: 0 32px 84px rgba(0, 0, 0, 0.72);
+      text-align: center;
+      opacity: 0;
+      pointer-events: none;
+      transform: translate(-50%, -48%) scale(0.96);
+      transition: opacity 220ms ease, transform 280ms var(--ease-out);
+    }
+
+    .dialog.is-open {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translate(-50%, -50%) scale(1);
+    }
+
+    .dialog h2 {
+      font-size: 20px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+
+    .dialog p {
+      margin-top: 8px;
+      font-size: 14px;
+      color: var(--text-2);
+      line-height: 1.5;
+    }
+
+    .dialog-actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin-top: 24px;
+    }
+
+    .dialog-btn {
+      height: 46px;
+      border-radius: 14px;
+      border: 1px solid var(--hairline);
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text-1);
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+      outline: none;
+      transition: transform 220ms var(--ease-out), background 160ms ease, color 160ms ease, border-color 160ms ease;
+    }
+
+    .dialog-btn.is-focused {
+      transform: scale(1.04);
+      background: #ffffff;
+      border-color: #ffffff;
+      color: #08080a;
+    }
+
+    /* Fullscreen Active App View (Clean, realistic streaming app feel) */
+    .app-viewport {
+      position: fixed;
+      inset: 0;
+      z-index: 40;
+      background: #0a0a0c;
+      opacity: 0;
+      pointer-events: none;
+      transform: scale(1.02);
+      transition: opacity 280ms ease, transform 340ms var(--ease-out);
+      display: flex;
+      flex-direction: column;
+    }
+
+    .app-viewport.is-active {
+      opacity: 1;
+      pointer-events: auto;
+      transform: scale(1);
+    }
+
+    .app-return-pill {
+      position: fixed;
+      top: 24px;
+      right: 28px;
+      z-index: 45;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      height: 36px;
+      padding: 0 14px;
+      border-radius: 999px;
+      background: rgba(16, 16, 20, 0.72);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      backdrop-filter: blur(16px);
+      color: rgba(255, 255, 255, 0.78);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: opacity 200ms ease, background 180ms ease, color 180ms ease;
+    }
+
+    .app-return-pill:hover {
+      background: rgba(255, 255, 255, 0.16);
+      color: #ffffff;
+    }
+
+    .streaming-canvas {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      padding: clamp(32px, 5vw, 72px);
+      position: relative;
+      overflow: hidden;
+    }
+
+    .streaming-canvas.yt {
+      background:
+        linear-gradient(180deg, rgba(12, 12, 14, 0.25) 0%, #0d0d0f 75%),
+        radial-gradient(60% 50% at 75% 20%, rgba(255, 0, 51, 0.18), transparent 70%),
+        #0f0f11;
+    }
+
+    .streaming-canvas.nf {
+      background:
+        linear-gradient(180deg, rgba(14, 14, 16, 0.2) 0%, #0b0b0d 75%),
+        radial-gradient(60% 50% at 75% 20%, rgba(229, 9, 20, 0.22), transparent 70%),
+        #111113;
+    }
+
+    .stream-hero {
+      max-width: 560px;
+      margin-bottom: 40px;
+    }
+
+    .stream-brand-label {
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      color: var(--text-2);
+      margin-bottom: 12px;
+    }
+
+    .stream-hero h2 {
+      font-size: clamp(34px, 4vw, 54px);
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      line-height: 1.08;
+    }
+
+    .stream-hero p {
+      margin-top: 12px;
+      font-size: 16px;
+      color: var(--text-2);
+      line-height: 1.5;
+    }
+
+    .stream-shelf {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(160px, 1fr));
+      gap: 18px;
+    }
+
+    .shelf-card {
+      aspect-ratio: 16 / 9;
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.055);
+      border: 1.5px solid rgba(255, 255, 255, 0.08);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      transition: transform 240ms var(--ease-out), border-color 180ms ease, background 180ms ease;
+    }
+
+    .shelf-card.is-active {
+      transform: scale(1.04);
+      border-color: rgba(255, 255, 255, 0.9);
+      background: rgba(255, 255, 255, 0.11);
+    }
+
+    .shelf-title {
+      font-size: 14px;
+      font-weight: 600;
+    }
+
+    .shelf-meta {
+      font-size: 12px;
+      color: var(--text-2);
+      margin-top: 3px;
+    }
+
+    /* Exited State */
+    .exited-view {
+      position: fixed;
+      inset: 0;
+      z-index: 60;
+      background: #050507;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 320ms ease;
+    }
+
+    .exited-view.is-active {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .exited-view p {
+      font-size: 16px;
+      color: var(--text-2);
+    }
+
+    /* Minimal Toast */
+    .toast {
+      position: fixed;
+      bottom: 64px;
+      left: 50%;
+      transform: translateX(-50%) translateY(10px);
+      z-index: 80;
+      padding: 10px 18px;
+      border-radius: 999px;
+      background: rgba(28, 28, 34, 0.92);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      backdrop-filter: blur(20px);
+      color: var(--text-1);
+      font-size: 13px;
+      font-weight: 500;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 200ms ease, transform 240ms var(--ease-out);
+    }
+
+    .toast.is-visible {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    @media (max-width: 780px) {
+      .app-row {
+        grid-template-columns: 1fr;
+        max-width: 420px;
+      }
+      .clock-date {
+        display: none;
+      }
+      .stream-shelf {
+        grid-template-columns: repeat(2, 1fr);
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="ambient"></div>
+
+  <!-- Home Launcher -->
+  <div class="shell" id="shell">
+    <header class="topbar">
+      <div class="wordmark">DSSI TV</div>
+
+      <div class="topbar-right">
+        <button class="pill-btn" id="btnAudio" type="button" aria-label="Audio">
+          <svg id="audioIcon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+          </svg>
+          <span id="audioVolLabel">70%</span>
+          <span class="sink-short" id="audioSinkShort">HDMI</span>
+        </button>
+
+        <button class="pill-btn icon-btn" id="btnExit" type="button" aria-label="Exit">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path>
+            <line x1="12" y1="2" x2="12" y2="12"></line>
+          </svg>
+        </button>
+
+        <div class="clock">
+          <span class="clock-time" id="clockTime">23:45</span>
+          <span class="clock-date" id="clockDate">พฤ. 3 ธ.ค.</span>
+        </div>
+      </div>
+    </header>
+
+    <main class="stage">
+      <div class="app-row">
+        <!-- YouTube -->
+        <article class="app-tile is-focused" id="cardYoutube" data-app="youtube">
+          <div class="tile-brand">
+            <svg width="64" height="45" viewBox="0 0 64 45" fill="none" aria-hidden="true">
+              <rect width="64" height="45" rx="12" fill="#FF0033"></rect>
+              <path d="M26 14.5L42 22.5L26 30.5V14.5Z" fill="#FFFFFF"></path>
+            </svg>
+            <span class="yt-wordmark">YouTube</span>
+          </div>
+          <div class="tile-loader">
+            <div class="ring-spinner"></div>
+            <span class="loader-text">กำลังเปิด YouTube</span>
+          </div>
+        </article>
+
+        <!-- Netflix -->
+        <article class="app-tile" id="cardNetflix" data-app="netflix">
+          <div class="tile-brand">
+            <svg width="184" height="50" viewBox="0 0 184 50" fill="none" aria-label="Netflix">
+              <text x="50%" y="38" text-anchor="middle" fill="#E50914" font-family="-apple-system, BlinkMacSystemFont, 'Inter', sans-serif" font-size="42" font-weight="800" letter-spacing="0.06em">NETFLIX</text>
+            </svg>
+          </div>
+          <div class="tile-loader">
+            <div class="ring-spinner"></div>
+            <span class="loader-text">กำลังเปิด Netflix</span>
+          </div>
+        </article>
+      </div>
+    </main>
+
+    <footer class="footer-hints">
+      <div class="hint-group">
+        <span class="hint"><span class="key">F12</span> / <span class="key">Alt+Home</span> กลับหน้าหลัก</span>
+        <span class="hint"><span class="key">Q</span> ออกจากโหมดทีวี</span>
+      </div>
+      <div class="hint-group">
+        <span class="hint"><span class="key">←</span><span class="key">→</span> เลื่อน</span>
+        <span class="hint"><span class="key">Enter</span> เปิด</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Backdrop Scrim -->
+  <div class="scrim" id="scrim"></div>
+
+  <!-- FR-3.2 Audio Control Sheet -->
+  <aside class="audio-sheet" id="audioSheet" role="dialog" aria-label="Audio Settings">
+    <h2 class="sheet-title">เสียง</h2>
+
+    <div>
+      <div class="section-label">ระดับเสียง</div>
+      <div class="vol-card is-focused" id="volCard">
+        <div class="vol-header">
+          <span class="vol-value" id="sheetVolValue">70%</span>
+          <span class="vol-mute-hint" id="sheetMuteHint">กด Enter เพื่อปิดเสียง</span>
+        </div>
+        <div class="vol-track" id="volTrack">
+          <div class="vol-fill" id="volFill" style="width: 70%;"></div>
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <div class="section-label">ช่องสัญญาณออก</div>
+      <div class="sink-list" id="sinkList"></div>
+    </div>
+
+    <div class="sheet-footer">
+      <span>← → ปรับเสียง</span>
+      <span>Esc ปิด</span>
+    </div>
+  </aside>
+
+  <!-- FR-1.5 Exit Dialog -->
+  <div class="dialog" id="exitDialog" role="dialog" aria-modal="true">
+    <h2>ออกจากโหมดทีวี?</h2>
+    <p>ปิด Smart TV Launcher และกลับไปยังหน้าจอเดสก์ท็อป</p>
+    <div class="dialog-actions">
+      <button class="dialog-btn is-focused" id="btnCancelExit" type="button">ยกเลิก</button>
+      <button class="dialog-btn" id="btnConfirmExit" type="button">ออก</button>
+    </div>
+  </div>
+
+  <!-- Fullscreen Streaming App Viewport -->
+  <div class="app-viewport" id="appViewport">
+    <button class="app-return-pill" id="btnReturnHome" type="button">
+      <span>F12</span>
+      <span>กลับหน้าหลัก</span>
+    </button>
+    <div class="streaming-canvas yt" id="streamingCanvas">
+      <div class="stream-hero">
+        <div class="stream-brand-label" id="streamBrandLabel">YOUTUBE</div>
+        <h2 id="streamHeroTitle">Alpine Horizon 4K HDR</h2>
+        <p id="streamHeroDesc">สารคดีภาพความละเอียดสูง • ใช้ปุ่มลูกศรเลื่อนรายการ และกด F12 หรือ Alt+Home เพื่อกลับหน้าหลัก</p>
+      </div>
+      <div class="stream-shelf" id="streamShelf"></div>
+    </div>
+  </div>
+
+  <!-- Clean Exit View -->
+  <div class="exited-view" id="exitedView">
+    <p>กลับสู่หน้าจอเดสก์ท็อปแล้ว</p>
+    <button class="pill-btn is-focused" id="btnReopen" type="button">เปิด DSSI TV</button>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    (() => {
+      const state = {
+        row: 1,            // 0 = topbar [audio, exit], 1 = apps [youtube, netflix]
+        col: 0,
+        activeApp: null,   // null | "youtube" | "netflix"
+        shelfIdx: 0,
+        launching: false,
+        overlay: null,     // null | "audio" | "exit"
+        audioIdx: 0,       // 0 = volume, 1..n = sinks
+        exitIdx: 0,        // 0 = cancel, 1 = confirm
+        audio: {
+          volume: 70,
+          muted: false,
+          sinks: [
+            { id: "48", short: "HDMI", name: "HDMI — Living Room TV", isDefault: true },
+            { id: "52", short: "Speakers", name: "ลำโพงในเครื่อง", isDefault: false },
+            { id: "61", short: "Soundbar", name: "Bluetooth Soundbar", isDefault: false },
+          ],
+        },
+      };
+
+      const shelfContent = {
+        youtube: {
+          label: "YOUTUBE",
+          items: [
+            { title: "Alpine Horizon 4K HDR", meta: "4K • 60fps", desc: "สารคดีธรรมชาติความละเอียดสูง — กด F12 หรือ Alt+Home เพื่อกลับหน้าหลัก" },
+            { title: "Tokyo Night Walk", meta: "Ambience • 1:12:00", desc: "บรรยากาศเดินเล่นยามค่ำคืนในโตเกียวพร้อมเสียงสเตอริโอ" },
+            { title: "Minimal Architecture", meta: "Design • 18:40", desc: "พาชมงานสถาปัตยกรรมมินิมอลร่วมสมัยในญี่ปุ่นและสแกนดิเนเวีย" },
+            { title: "Late Night Jazz Live", meta: "Live • 12K watching", desc: "สตรีมดนตรีแจ๊สผ่อนคลายตลอด 24 ชั่วโมง" },
+          ],
+        },
+        netflix: {
+          label: "NETFLIX",
+          items: [
+            { title: "THE SILENT SEA", meta: "4K Ultra HD • Dolby Atmos", desc: "ซีรีส์ไซไฟระทึกขวัญ — กด F12 หรือ Alt+Home เพื่อกลับหน้าหลัก" },
+            { title: "DARK", meta: "3 Seasons • HD", desc: "ปริศนาการหายตัวไปที่เชื่อมโยงสี่ครอบครัวข้ามกาลเวลา" },
+            { title: "OUR PLANET", meta: "4K Ultra HD • HDR", desc: "สัมผัสความงดงามของธรรมชาติจากทั่วทุกมุมโลก" },
+            { title: "DRIVE TO SURVIVE", meta: "Documentary • 4K", desc: "เบื้องหลังการแข่งขัน Formula 1 ฤดูกาลล่าสุด" },
+          ],
+        },
+      };
+
+      // Elements
+      const btnAudio = document.getElementById("btnAudio");
+      const btnExit = document.getElementById("btnExit");
+      const cardYoutube = document.getElementById("cardYoutube");
+      const cardNetflix = document.getElementById("cardNetflix");
+      const audioIcon = document.getElementById("audioIcon");
+      const audioVolLabel = document.getElementById("audioVolLabel");
+      const audioSinkShort = document.getElementById("audioSinkShort");
+      const clockTime = document.getElementById("clockTime");
+      const clockDate = document.getElementById("clockDate");
+
+      const scrim = document.getElementById("scrim");
+      const audioSheet = document.getElementById("audioSheet");
+      const volCard = document.getElementById("volCard");
+      const sheetVolValue = document.getElementById("sheetVolValue");
+      const sheetMuteHint = document.getElementById("sheetMuteHint");
+      const volTrack = document.getElementById("volTrack");
+      const volFill = document.getElementById("volFill");
+      const sinkList = document.getElementById("sinkList");
+
+      const exitDialog = document.getElementById("exitDialog");
+      const btnCancelExit = document.getElementById("btnCancelExit");
+      const btnConfirmExit = document.getElementById("btnConfirmExit");
+
+      const appViewport = document.getElementById("appViewport");
+      const streamingCanvas = document.getElementById("streamingCanvas");
+      const streamBrandLabel = document.getElementById("streamBrandLabel");
+      const streamHeroTitle = document.getElementById("streamHeroTitle");
+      const streamHeroDesc = document.getElementById("streamHeroDesc");
+      const streamShelf = document.getElementById("streamShelf");
+      const btnReturnHome = document.getElementById("btnReturnHome");
+
+      const exitedView = document.getElementById("exitedView");
+      const btnReopen = document.getElementById("btnReopen");
+      const toastEl = document.getElementById("toast");
+
+      const grid = [
+        [btnAudio, btnExit],
+        [cardYoutube, cardNetflix],
+      ];
+
+      // Toast
+      let toastTimer = null;
+      function showToast(msg) {
+        toastEl.textContent = msg;
+        toastEl.classList.add("is-visible");
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toastEl.classList.remove("is-visible"), 2200);
+      }
+
+      // Clock
+      function updateClock() {
+        const now = new Date();
+        clockTime.textContent =
+          String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0");
+        try {
+          clockDate.textContent = now.toLocaleDateString("th-TH", {
+            weekday: "short",
+            day: "numeric",
+            month: "short",
+          });
+        } catch {
+          clockDate.textContent = "";
+        }
+      }
+      updateClock();
+      setInterval(updateClock, 1000);
+
+      // NFR-2 Cursor Auto-Hide (3s)
+      let cursorTimer = null;
+      function wakeCursor() {
+        document.body.classList.remove("cursor-hidden");
+        clearTimeout(cursorTimer);
+        cursorTimer = setTimeout(() => {
+          if (!state.activeApp && !exitedView.classList.contains("is-active")) {
+            document.body.classList.add("cursor-hidden");
+          }
+        }, 3000);
+      }
+      window.addEventListener("mousemove", wakeCursor, { passive: true });
+      window.addEventListener("mousedown", wakeCursor, { passive: true });
+      wakeCursor();
+
+      // FR-1.3 Focus Rendering & Persistence
+      function renderFocus() {
+        grid.flat().forEach((el) => el.classList.remove("is-focused"));
+        const target = grid[state.row][state.col];
+        if (target) target.classList.add("is-focused");
+
+        if (state.row === 1 && state.col === 0) {
+          document.documentElement.style.setProperty("--ambient-rgb", "255, 0, 51");
+          document.documentElement.style.setProperty("--ambient-alpha", "0.13");
+        } else if (state.row === 1 && state.col === 1) {
+          document.documentElement.style.setProperty("--ambient-rgb", "229, 9, 20");
+          document.documentElement.style.setProperty("--ambient-alpha", "0.14");
+        } else {
+          document.documentElement.style.setProperty("--ambient-rgb", "255, 255, 255");
+          document.documentElement.style.setProperty("--ambient-alpha", "0.05");
+        }
+      }
+
+      grid.forEach((row, r) => {
+        row.forEach((el, c) => {
+          el.addEventListener("mouseenter", () => {
+            if (state.overlay || state.activeApp || state.launching) return;
+            state.row = r;
+            state.col = c;
+            renderFocus();
+          });
+        });
+      });
+
+      // Audio UI (FR-3.2)
+      function renderAudio() {
+        const active = state.audio.sinks.find((s) => s.isDefault) || state.audio.sinks[0];
+        audioVolLabel.textContent = state.audio.muted ? "ปิดเสียง" : `${state.audio.volume}%`;
+        audioSinkShort.textContent = active.short;
+
+        audioIcon.innerHTML =
+          state.audio.muted || state.audio.volume === 0
+            ? `<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+               <line x1="23" y1="9" x2="17" y2="15"></line>
+               <line x1="17" y1="9" x2="23" y2="15"></line>`
+            : `<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+               <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+               <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>`;
+
+        sheetVolValue.textContent = state.audio.muted ? "ปิดเสียง" : `${state.audio.volume}%`;
+        sheetMuteHint.textContent = state.audio.muted ? "กด Enter เพื่อเปิดเสียง" : "กด Enter เพื่อปิดเสียง";
+        volFill.style.width = `${state.audio.muted ? 0 : state.audio.volume}%`;
+
+        sinkList.innerHTML = "";
+        state.audio.sinks.forEach((sink, idx) => {
+          const row = document.createElement("div");
+          row.className = "sink-row" + (sink.isDefault ? " is-active" : "") + (state.audioIdx === idx + 1 ? " is-focused" : "");
+          row.innerHTML = `
+            <span class="sink-name">${sink.name}</span>
+            <svg class="sink-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="20 6 9 17 4 12"></polyline>
+            </svg>
+          `;
+          row.addEventListener("mouseenter", () => {
+            state.audioIdx = idx + 1;
+            renderAudioFocus();
+          });
+          row.addEventListener("click", (e) => {
+            e.stopPropagation();
+            selectSink(sink.id);
+          });
+          sinkList.appendChild(row);
+        });
+
+        renderAudioFocus();
+      }
+
+      function renderAudioFocus() {
+        volCard.classList.toggle("is-focused", state.audioIdx === 0);
+        sinkList.querySelectorAll(".sink-row").forEach((el, i) => {
+          el.classList.toggle("is-focused", state.audioIdx === i + 1);
+        });
+      }
+
+      function selectSink(id) {
+        state.audio.sinks.forEach((s) => (s.isDefault = s.id === id));
+        renderAudio();
+      }
+
+      function setVolume(next) {
+        state.audio.muted = false;
+        state.audio.volume = Math.max(0, Math.min(100, next));
+        renderAudio();
+      }
+
+      volTrack.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const rect = volTrack.getBoundingClientRect();
+        const pct = Math.round(((e.clientX - rect.left) / rect.width) * 100);
+        state.audioIdx = 0;
+        setVolume(pct);
+      });
+
+      function openAudio() {
+        state.overlay = "audio";
+        state.audioIdx = 0;
+        scrim.classList.add("is-open");
+        audioSheet.classList.add("is-open");
+        renderAudio();
+      }
+
+      function closeOverlays() {
+        state.overlay = null;
+        scrim.classList.remove("is-open");
+        audioSheet.classList.remove("is-open");
+        exitDialog.classList.remove("is-open");
+        renderFocus();
+      }
+
+      function openExit() {
+        state.overlay = "exit";
+        state.exitIdx = 0;
+        scrim.classList.add("is-open");
+        exitDialog.classList.add("is-open");
+        renderExitFocus();
+      }
+
+      function renderExitFocus() {
+        btnCancelExit.classList.toggle("is-focused", state.exitIdx === 0);
+        btnConfirmExit.classList.toggle("is-focused", state.exitIdx === 1);
+      }
+
+      // FR-1.4 & FR-2 App Launch / Close
+      function renderShelf() {
+        if (!state.activeApp) return;
+        const data = shelfContent[state.activeApp];
+        const current = data.items[state.shelfIdx];
+        streamBrandLabel.textContent = data.label;
+        streamHeroTitle.textContent = current.title;
+        streamHeroDesc.textContent = current.desc;
+
+        streamShelf.innerHTML = "";
+        data.items.forEach((item, idx) => {
+          const card = document.createElement("div");
+          card.className = "shelf-card" + (idx === state.shelfIdx ? " is-active" : "");
+          card.innerHTML = `
+            <div class="shelf-title">${item.title}</div>
+            <div class="shelf-meta">${item.meta}</div>
+          `;
+          card.addEventListener("mouseenter", () => {
+            state.shelfIdx = idx;
+            renderShelf();
+          });
+          streamShelf.appendChild(card);
+        });
+      }
+
+      function launchApp(appId) {
+        if (state.launching || state.activeApp) return;
+        state.launching = true;
+        const activeTile = appId === "youtube" ? cardYoutube : cardNetflix;
+        const otherTile = appId === "youtube" ? cardNetflix : cardYoutube;
+        activeTile.classList.add("is-launching");
+        otherTile.classList.add("is-locked");
+
+        setTimeout(() => {
+          state.launching = false;
+          state.activeApp = appId;
+          state.shelfIdx = 0;
+          activeTile.classList.remove("is-launching");
+          otherTile.classList.remove("is-locked");
+
+          streamingCanvas.classList.remove("yt", "nf");
+          streamingCanvas.classList.add(appId === "youtube" ? "yt" : "nf");
+          renderShelf();
+          appViewport.classList.add("is-active");
+          document.body.classList.remove("cursor-hidden");
+        }, 700);
+      }
+
+      function closeApp() {
+        if (!state.activeApp) return;
+        state.activeApp = null;
+        appViewport.classList.remove("is-active");
+        renderFocus();
+        wakeCursor();
+      }
+
+      // Click bindings
+      btnAudio.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (!state.launching) openAudio();
+      });
+
+      btnExit.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (!state.launching) openExit();
+      });
+
+      cardYoutube.addEventListener("click", (e) => {
+        e.stopPropagation();
+        state.row = 1;
+        state.col = 0;
+        renderFocus();
+        launchApp("youtube");
+      });
+
+      cardNetflix.addEventListener("click", (e) => {
+        e.stopPropagation();
+        state.row = 1;
+        state.col = 1;
+        renderFocus();
+        launchApp("netflix");
+      });
+
+      scrim.addEventListener("click", closeOverlays);
+      btnCancelExit.addEventListener("click", closeOverlays);
+      btnConfirmExit.addEventListener("click", () => {
+        closeOverlays();
+        document.body.classList.remove("cursor-hidden");
+        exitedView.classList.add("is-active");
+      });
+
+      btnReturnHome.addEventListener("click", closeApp);
+      btnReopen.addEventListener("click", () => {
+        exitedView.classList.remove("is-active");
+        state.row = 1;
+        state.col = 0;
+        renderFocus();
+        wakeCursor();
+      });
+
+      // Keyboard navigation
+      window.addEventListener("keydown", (e) => {
+        if (exitedView.classList.contains("is-active")) {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            btnReopen.click();
+          }
+          return;
+        }
+
+        // Active Streaming App (FR-2.5)
+        if (state.activeApp) {
+          if (e.key === "F12" || (e.altKey && e.key === "Home")) {
+            e.preventDefault();
+            closeApp();
+            return;
+          }
+          if (e.key === "ArrowRight") {
+            e.preventDefault();
+            state.shelfIdx = (state.shelfIdx + 1) % 4;
+            renderShelf();
+          } else if (e.key === "ArrowLeft") {
+            e.preventDefault();
+            state.shelfIdx = (state.shelfIdx + 3) % 4;
+            renderShelf();
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            showToast("ย้อนกลับภายในแอป (กด F12 เพื่อกลับหน้าหลัก)");
+          }
+          return;
+        }
+
+        // Audio Sheet
+        if (state.overlay === "audio") {
+          const max = state.audio.sinks.length;
+          if (e.key === "Escape") {
+            e.preventDefault();
+            closeOverlays();
+          } else if (e.key === "ArrowDown") {
+            e.preventDefault();
+            state.audioIdx = Math.min(max, state.audioIdx + 1);
+            renderAudioFocus();
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            state.audioIdx = Math.max(0, state.audioIdx - 1);
+            renderAudioFocus();
+          } else if (e.key === "ArrowLeft" && state.audioIdx === 0) {
+            e.preventDefault();
+            setVolume(state.audio.volume - 5);
+          } else if (e.key === "ArrowRight" && state.audioIdx === 0) {
+            e.preventDefault();
+            setVolume(state.audio.volume + 5);
+          } else if (e.key.toLowerCase() === "m") {
+            e.preventDefault();
+            state.audio.muted = !state.audio.muted;
+            renderAudio();
+          } else if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            if (state.audioIdx === 0) {
+              state.audio.muted = !state.audio.muted;
+              renderAudio();
+            } else {
+              selectSink(state.audio.sinks[state.audioIdx - 1].id);
+            }
+          }
+          return;
+        }
+
+        // Exit Dialog
+        if (state.overlay === "exit") {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            closeOverlays();
+          } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+            e.preventDefault();
+            state.exitIdx = state.exitIdx === 0 ? 1 : 0;
+            renderExitFocus();
+          } else if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            if (state.exitIdx === 0) closeOverlays();
+            else btnConfirmExit.click();
+          }
+          return;
+        }
+
+        // Home Launcher
+        if (state.launching) return;
+
+        if ((e.ctrlKey && e.key.toLowerCase() === "q") || (!e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === "q")) {
+          e.preventDefault();
+          openExit();
+          return;
+        }
+
+        if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+          e.preventDefault();
+          state.col = state.col === 0 ? 1 : 0;
+          renderFocus();
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          state.row = 0;
+          renderFocus();
+        } else if (e.key === "ArrowDown") {
+          e.preventDefault();
+          state.row = 1;
+          renderFocus();
+        } else if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          grid[state.row][state.col].click();
+        }
+      });
+
+      renderAudio();
+      renderFocus();
+    })();
+  </script>
+</body>
+</html>

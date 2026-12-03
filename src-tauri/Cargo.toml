@@ -1,0 +1,20 @@
+[package]
+name = "dssi-smart-tv"
+version = "0.1.0"
+description = "DSSI Smart TV Launcher (Big Picture Mode) for Ubuntu Linux"
+authors = ["DSSI"]
+edition = "2021"
+
+[lib]
+name = "dssi_smart_tv_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-global-shortcut = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"

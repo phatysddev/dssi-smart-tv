@@ -1,0 +1,238 @@
+import { LitElement, css, html } from "lit";
+import { customElement, property } from "lit/decorators.js";
+import type { AppId } from "../ipc.ts";
+import { shadowResetStyles } from "../styles/shared.ts";
+
+@customElement("app-card")
+export class AppCard extends LitElement {
+  @property({ type: String })
+  appId: AppId = "youtube";
+
+  @property({ type: Boolean })
+  focused = false;
+
+  @property({ type: Boolean })
+  launching = false;
+
+  @property({ type: Boolean })
+  locked = false;
+
+  static styles = [
+    shadowResetStyles,
+    css`
+      :host {
+        display: block;
+      }
+
+      .app-tile {
+        position: relative;
+        aspect-ratio: 16 / 10;
+        width: 100%;
+        border-radius: 26px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        cursor: var(--cursor-pointer, pointer);
+        outline: none;
+        overflow: hidden;
+        border: 1px solid var(--hairline);
+        background: #111114;
+        opacity: 0.72;
+        transform: scale(0.985);
+        transition:
+          transform 340ms var(--ease-out),
+          opacity 260ms ease,
+          box-shadow 340ms var(--ease-out),
+          border-color 220ms ease;
+      }
+
+      .app-tile[data-app="youtube"] {
+        background: radial-gradient(90% 90% at 50% 100%, rgba(255, 0, 51, 0.16), #121012 72%);
+      }
+
+      .app-tile[data-app="netflix"] {
+        background: radial-gradient(90% 90% at 50% 100%, rgba(229, 9, 20, 0.18), #101012 72%);
+      }
+
+      /* Specular glass edge */
+      .app-tile::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        border-radius: inherit;
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0) 38%);
+        opacity: 0;
+        transition: opacity 300ms ease;
+        pointer-events: none;
+      }
+
+      .app-tile.is-focused {
+        opacity: 1;
+        transform: scale(1.055);
+        border-color: rgba(255, 255, 255, 0.85);
+        box-shadow:
+          0 0 0 1px rgba(255, 255, 255, 0.85),
+          0 32px 72px rgba(0, 0, 0, 0.72),
+          0 12px 36px rgba(var(--ambient-rgb), 0.18);
+        z-index: 2;
+      }
+
+      .app-tile.is-focused::before {
+        opacity: 1;
+      }
+
+      .app-tile.is-locked {
+        opacity: 0.35;
+        pointer-events: none;
+      }
+
+      .tile-brand {
+        display: flex;
+        align-items: center;
+        gap: 18px;
+        transition:
+          transform 340ms var(--ease-out),
+          opacity 220ms ease;
+      }
+
+      .app-tile.is-focused .tile-brand {
+        transform: scale(1.03);
+      }
+
+      .app-tile.is-launching .tile-brand {
+        opacity: 0.18;
+        transform: scale(0.95);
+      }
+
+      .yt-wordmark {
+        font-size: clamp(32px, 3vw, 42px);
+        font-weight: 700;
+        letter-spacing: -0.035em;
+        color: #ffffff;
+      }
+
+      /* FR-1.4 Loading State */
+      .tile-loader {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 200ms ease;
+      }
+
+      .app-tile.is-launching .tile-loader {
+        opacity: 1;
+      }
+
+      .ring-spinner {
+        width: 34px;
+        height: 34px;
+        border-radius: 50%;
+        border: 2.5px solid rgba(255, 255, 255, 0.16);
+        border-top-color: #ffffff;
+        animation: spin 750ms linear infinite;
+      }
+
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      .loader-text {
+        font-size: 14px;
+        font-weight: 500;
+        color: var(--text-2);
+        letter-spacing: 0.01em;
+      }
+    `,
+  ];
+
+  private get displayName(): string {
+    return this.appId === "youtube" ? "YouTube" : "Netflix";
+  }
+
+  private handleMouseEnter(): void {
+    this.dispatchEvent(
+      new CustomEvent("focus-target", {
+        detail: { row: 1, col: this.appId === "youtube" ? 0 : 1 },
+        bubbles: true,
+        composed: true,
+      }),
+    );
+  }
+
+  private handleClick(e: Event): void {
+    e.stopPropagation();
+    this.dispatchEvent(
+      new CustomEvent("launch-request", {
+        detail: { appId: this.appId },
+        bubbles: true,
+        composed: true,
+      }),
+    );
+  }
+
+  render() {
+    const classes = [
+      "app-tile",
+      this.focused ? "is-focused" : "",
+      this.launching ? "is-launching" : "",
+      this.locked ? "is-locked" : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+
+    return html`
+      <article
+        class=${classes}
+        data-app=${this.appId}
+        @mouseenter=${this.handleMouseEnter}
+        @click=${this.handleClick}
+      >
+        <div class="tile-brand">
+          ${this.appId === "youtube"
+            ? html`
+                <svg width="64" height="45" viewBox="0 0 64 45" fill="none" aria-hidden="true">
+                  <rect width="64" height="45" rx="12" fill="#FF0033"></rect>
+                  <path d="M26 14.5L42 22.5L26 30.5V14.5Z" fill="#FFFFFF"></path>
+                </svg>
+                <span class="yt-wordmark">YouTube</span>
+              `
+            : html`
+                <svg width="184" height="50" viewBox="0 0 184 50" fill="none" aria-label="Netflix">
+                  <text
+                    x="50%"
+                    y="38"
+                    text-anchor="middle"
+                    fill="#E50914"
+                    font-family="-apple-system, BlinkMacSystemFont, 'Inter', sans-serif"
+                    font-size="42"
+                    font-weight="800"
+                    letter-spacing="0.06em"
+                  >
+                    NETFLIX
+                  </text>
+                </svg>
+              `}
+        </div>
+        <div class="tile-loader">
+          <div class="ring-spinner"></div>
+          <span class="loader-text">กำลังเปิด ${this.displayName}</span>
+        </div>
+      </article>
+    `;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "app-card": AppCard;
+  }
+}
