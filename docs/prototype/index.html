@@ -12,14 +12,15 @@
       --surface-active: rgba(255, 255, 255, 0.12);
       --hairline: rgba(255, 255, 255, 0.09);
       --text-1: #f5f5f7;
-      --text-2: rgba(245, 245, 247, 0.56);
-      --text-3: rgba(245, 245, 247, 0.34);
-      --ambient-rgb: 220, 38, 38;
+      --text-2: rgba(245, 245, 247, 0.54);
+      --text-3: rgba(245, 245, 247, 0.32);
+      --ambient-rgb: 255, 0, 51;
       --ambient-alpha: 0.13;
+      --live-green: #32d74b;
       --ease-out: cubic-bezier(0.19, 1, 0.22, 1);
     }
 
-    * {
+    *, *::before, *::after {
       box-sizing: border-box;
       margin: 0;
       padding: 0;
@@ -33,7 +34,7 @@
       overflow: hidden;
       background: var(--bg);
       color: var(--text-1);
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "Noto Sans Thai", "Segoe UI", sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "Noto Sans Thai", system-ui, sans-serif;
       -webkit-font-smoothing: antialiased;
       text-rendering: optimizeLegibility;
     }
@@ -73,6 +74,7 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 16px;
     }
 
     .wordmark {
@@ -86,19 +88,20 @@
     .topbar-right {
       display: flex;
       align-items: center;
-      gap: 14px;
+      gap: 12px;
     }
 
     .pill-btn {
       display: inline-flex;
       align-items: center;
-      gap: 10px;
+      gap: 9px;
       height: 44px;
       padding: 0 18px;
       border-radius: 999px;
       background: var(--surface);
       border: 1px solid var(--hairline);
       color: var(--text-1);
+      font-family: inherit;
       font-size: 14px;
       font-weight: 500;
       cursor: pointer;
@@ -120,14 +123,27 @@
       box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
     }
 
-    .pill-btn .sink-short {
+    .pill-btn .sub-label {
       color: var(--text-2);
       font-weight: 400;
+      font-variant-numeric: tabular-nums;
       transition: color 180ms ease;
     }
 
-    .pill-btn.is-focused .sink-short {
+    .pill-btn.is-focused .sub-label {
       color: rgba(8, 8, 10, 0.62);
+    }
+
+    .live-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--live-green);
+      display: none;
+    }
+
+    .live-dot.is-visible {
+      display: inline-block;
     }
 
     .icon-btn {
@@ -140,7 +156,7 @@
       display: flex;
       align-items: baseline;
       gap: 10px;
-      margin-left: 10px;
+      margin-left: 8px;
       padding-left: 18px;
       border-left: 1px solid var(--hairline);
     }
@@ -206,7 +222,6 @@
       background: radial-gradient(90% 90% at 50% 100%, rgba(229, 9, 20, 0.18), #101012 72%);
     }
 
-    /* Specular glass edge */
     .app-tile::before {
       content: "";
       position: absolute;
@@ -299,7 +314,7 @@
       letter-spacing: 0.01em;
     }
 
-    /* Bottom Shortcut Hints (FR-1.2, FR-1.5, FR-2.5) */
+    /* Bottom Shortcut Hints */
     .footer-hints {
       display: flex;
       align-items: center;
@@ -313,6 +328,7 @@
       display: flex;
       align-items: center;
       gap: 22px;
+      flex-wrap: wrap;
     }
 
     .hint {
@@ -336,14 +352,14 @@
       letter-spacing: 0.02em;
     }
 
-    /* FR-3.2 Control Center Slide-Over (Audio) */
+    /* Backdrop Scrim */
     .scrim {
       position: fixed;
       inset: 0;
       z-index: 20;
-      background: rgba(0, 0, 0, 0.45);
-      backdrop-filter: blur(8px);
-      -webkit-backdrop-filter: blur(8px);
+      background: rgba(0, 0, 0, 0.54);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
       opacity: 0;
       pointer-events: none;
       transition: opacity 240ms ease;
@@ -354,6 +370,171 @@
       pointer-events: auto;
     }
 
+    /* FR-4.2 Centered Minimal QR Remote Modal */
+    .qr-modal {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      z-index: 30;
+      width: min(368px, calc(100vw - 48px));
+      padding: 30px 28px 26px;
+      border-radius: 28px;
+      background: rgba(20, 20, 24, 0.94);
+      border: 1px solid rgba(255, 255, 255, 0.11);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.08),
+        0 36px 96px rgba(0, 0, 0, 0.78);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      opacity: 0;
+      pointer-events: none;
+      transform: translate(-50%, -48%) scale(0.96);
+      transition: opacity 220ms ease, transform 280ms var(--ease-out);
+    }
+
+    .qr-modal.is-open {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translate(-50%, -50%) scale(1);
+    }
+
+    .qr-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-2);
+      margin-bottom: 10px;
+    }
+
+    .qr-status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.28);
+      transition: background 200ms ease;
+    }
+
+    .qr-status.is-online {
+      color: var(--text-1);
+    }
+
+    .qr-status.is-online .qr-status-dot {
+      background: var(--live-green);
+    }
+
+    .qr-title {
+      font-size: 21px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      color: var(--text-1);
+    }
+
+    .qr-desc {
+      margin-top: 6px;
+      font-size: 13px;
+      color: var(--text-2);
+      line-height: 1.45;
+    }
+
+    .qr-box {
+      margin-top: 22px;
+      width: 204px;
+      height: 204px;
+      padding: 14px;
+      border-radius: 22px;
+      background: #ffffff;
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+      cursor: pointer;
+      transition: transform 220ms var(--ease-out);
+    }
+
+    .qr-box:hover {
+      transform: scale(1.02);
+    }
+
+    .qr-box svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .qr-address {
+      margin-top: 16px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+      color: var(--text-3);
+      letter-spacing: 0.02em;
+    }
+
+    .qr-address strong {
+      color: var(--text-2);
+      font-weight: 500;
+    }
+
+    .qr-actions {
+      width: 100%;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-top: 22px;
+    }
+
+    /* Subtle Prototype-only Bar (outside the TV product modal) */
+    .proto-bar {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%) translateY(8px);
+      z-index: 32;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px;
+      border-radius: 999px;
+      background: rgba(18, 18, 22, 0.88);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      backdrop-filter: blur(20px);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 200ms ease, transform 240ms var(--ease-out);
+    }
+
+    .proto-bar.is-visible {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    .proto-chip {
+      height: 30px;
+      padding: 0 13px;
+      border-radius: 999px;
+      border: none;
+      background: transparent;
+      color: var(--text-2);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 150ms ease, color 150ms ease;
+    }
+
+    .proto-chip:hover {
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--text-1);
+    }
+
+    .proto-sep {
+      width: 1px;
+      height: 14px;
+      background: var(--hairline);
+    }
+
+    /* FR-3.2 Audio Control Sheet */
     .audio-sheet {
       position: fixed;
       top: 24px;
@@ -362,7 +543,7 @@
       width: min(390px, calc(100vw - 48px));
       z-index: 25;
       border-radius: 26px;
-      background: rgba(22, 22, 26, 0.88);
+      background: rgba(22, 22, 26, 0.9);
       border: 1px solid rgba(255, 255, 255, 0.12);
       backdrop-filter: blur(40px);
       -webkit-backdrop-filter: blur(40px);
@@ -414,6 +595,7 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      cursor: pointer;
     }
 
     .vol-value {
@@ -493,20 +675,20 @@
       justify-content: space-between;
     }
 
-    /* FR-1.5 Minimal Exit Dialog */
+    /* FR-1.5 Minimal Exit Dialog & Shared Modal Buttons */
     .dialog {
       position: fixed;
       top: 50%;
       left: 50%;
       z-index: 30;
-      width: min(380px, calc(100vw - 48px));
+      width: min(368px, calc(100vw - 48px));
       padding: 28px;
-      border-radius: 24px;
-      background: rgba(24, 24, 28, 0.92);
-      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 26px;
+      background: rgba(20, 20, 24, 0.94);
+      border: 1px solid rgba(255, 255, 255, 0.11);
       backdrop-filter: blur(40px);
       -webkit-backdrop-filter: blur(40px);
-      box-shadow: 0 32px 84px rgba(0, 0, 0, 0.72);
+      box-shadow: 0 32px 84px rgba(0, 0, 0, 0.75);
       text-align: center;
       opacity: 0;
       pointer-events: none;
@@ -536,31 +718,36 @@
     .dialog-actions {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 12px;
+      gap: 10px;
       margin-top: 24px;
     }
 
     .dialog-btn {
-      height: 46px;
+      height: 44px;
       border-radius: 14px;
       border: 1px solid var(--hairline);
-      background: rgba(255, 255, 255, 0.06);
+      background: rgba(255, 255, 255, 0.055);
       color: var(--text-1);
-      font-size: 15px;
+      font-family: inherit;
+      font-size: 14px;
       font-weight: 600;
       cursor: pointer;
       outline: none;
-      transition: transform 220ms var(--ease-out), background 160ms ease, color 160ms ease, border-color 160ms ease;
+      transition: transform 200ms var(--ease-out), background 160ms ease, color 160ms ease, border-color 160ms ease;
+    }
+
+    .dialog-btn:hover {
+      background: rgba(255, 255, 255, 0.1);
     }
 
     .dialog-btn.is-focused {
-      transform: scale(1.04);
-      background: #ffffff;
-      border-color: #ffffff;
+      transform: scale(1.03);
+      background: #f5f5f7;
+      border-color: #f5f5f7;
       color: #08080a;
     }
 
-    /* Fullscreen Active App View (Clean, realistic streaming app feel) */
+    /* Fullscreen Active App View (Prototype Simulation) */
     .app-viewport {
       position: fixed;
       inset: 0;
@@ -595,6 +782,7 @@
       border: 1px solid rgba(255, 255, 255, 0.14);
       backdrop-filter: blur(16px);
       color: rgba(255, 255, 255, 0.78);
+      font-family: inherit;
       font-size: 12px;
       font-weight: 500;
       cursor: pointer;
@@ -693,6 +881,63 @@
       margin-top: 3px;
     }
 
+    /* Frameless Minimal Phone Bezel (Prototype Preview) */
+    .phone-preview {
+      position: fixed;
+      left: 28px;
+      bottom: 28px;
+      width: 296px;
+      height: min(604px, calc(100vh - 56px));
+      z-index: 70;
+      border-radius: 40px;
+      background: #09090b;
+      border: 1.5px solid rgba(255, 255, 255, 0.16);
+      box-shadow:
+        0 0 0 6px rgba(10, 10, 12, 0.95),
+        0 32px 90px rgba(0, 0, 0, 0.85);
+      overflow: hidden;
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(20px) scale(0.96);
+      transition: opacity 220ms ease, transform 300ms var(--ease-out);
+    }
+
+    .phone-preview.is-open {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateY(0) scale(1);
+    }
+
+    .phone-preview iframe {
+      width: 100%;
+      height: 100%;
+      border: none;
+      background: #09090b;
+    }
+
+    .phone-close {
+      position: absolute;
+      top: 10px;
+      right: 12px;
+      z-index: 2;
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background: rgba(24, 24, 28, 0.85);
+      color: var(--text-2);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: color 150ms ease, background 150ms ease;
+    }
+
+    .phone-close:hover {
+      color: var(--text-1);
+      background: rgba(255, 255, 255, 0.16);
+    }
+
     /* Exited State */
     .exited-view {
       position: fixed;
@@ -725,10 +970,10 @@
       bottom: 64px;
       left: 50%;
       transform: translateX(-50%) translateY(10px);
-      z-index: 80;
+      z-index: 85;
       padding: 10px 18px;
       border-radius: 999px;
-      background: rgba(28, 28, 34, 0.92);
+      background: rgba(24, 24, 28, 0.94);
       border: 1px solid rgba(255, 255, 255, 0.12);
       backdrop-filter: blur(20px);
       color: var(--text-1);
@@ -737,6 +982,7 @@
       opacity: 0;
       pointer-events: none;
       transition: opacity 200ms ease, transform 240ms var(--ease-out);
+      white-space: nowrap;
     }
 
     .toast.is-visible {
@@ -767,18 +1013,31 @@
       <div class="wordmark">DSSI TV</div>
 
       <div class="topbar-right">
+        <!-- FR-4.2 Mobile Remote Pill -->
+        <button class="pill-btn" id="btnRemote" type="button" aria-label="Mobile Remote">
+          <span class="live-dot" id="topbarRemoteDot"></span>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="6" y="2" width="12" height="20" rx="3"></rect>
+            <line x1="12" y1="18" x2="12.01" y2="18"></line>
+          </svg>
+          <span>รีโมท</span>
+          <span class="sub-label" id="topbarRemoteCount"></span>
+        </button>
+
+        <!-- FR-3.2 Audio Pill -->
         <button class="pill-btn" id="btnAudio" type="button" aria-label="Audio">
-          <svg id="audioIcon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg id="audioIcon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
             <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
             <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
             <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
           </svg>
           <span id="audioVolLabel">70%</span>
-          <span class="sink-short" id="audioSinkShort">HDMI</span>
+          <span class="sub-label" id="audioSinkShort">HDMI</span>
         </button>
 
+        <!-- FR-1.5 Exit Button -->
         <button class="pill-btn icon-btn" id="btnExit" type="button" aria-label="Exit">
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
             <path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path>
             <line x1="12" y1="2" x2="12" y2="12"></line>
           </svg>
@@ -825,8 +1084,9 @@
 
     <footer class="footer-hints">
       <div class="hint-group">
-        <span class="hint"><span class="key">F12</span> / <span class="key">Alt+Home</span> กลับหน้าหลัก</span>
-        <span class="hint"><span class="key">Q</span> ออกจากโหมดทีวี</span>
+        <span class="hint"><span class="key">F12</span> กลับหน้าหลัก</span>
+        <span class="hint"><span class="key">R</span> รีโมท</span>
+        <span class="hint"><span class="key">Q</span> ออก</span>
       </div>
       <div class="hint-group">
         <span class="hint"><span class="key">←</span><span class="key">→</span> เลื่อน</span>
@@ -838,6 +1098,35 @@
   <!-- Backdrop Scrim -->
   <div class="scrim" id="scrim"></div>
 
+  <!-- FR-4.2 Minimal Centered QR Remote Modal -->
+  <div class="qr-modal" id="remoteModal" role="dialog" aria-modal="true" aria-label="Mobile Remote">
+    <div class="qr-status" id="qrStatus">
+      <span class="qr-status-dot"></span>
+      <span id="qrStatusText">รอการเชื่อมต่อ</span>
+    </div>
+
+    <h2 class="qr-title">รีโมทบนมือถือ</h2>
+    <p class="qr-desc">สแกนด้วยกล้องสมาร์ทโฟนในวง Wi-Fi เดียวกัน</p>
+
+    <div class="qr-box" id="qrBox" title="คลิกเพื่อเปิดพรีวิวรีโมทจำลอง"></div>
+
+    <div class="qr-address">
+      <strong id="qrHostText">192.168.1.45:8765</strong> · <span id="qrTokenText">A7K9M2</span>
+    </div>
+
+    <div class="qr-actions">
+      <button class="dialog-btn" id="btnRegenQr" type="button">รีเซ็ตรหัส</button>
+      <button class="dialog-btn is-focused" id="btnCloseQr" type="button">เสร็จสิ้น</button>
+    </div>
+  </div>
+
+  <!-- Subtle Prototype Helper Pill (shown quietly outside modal while inspecting QR) -->
+  <div class="proto-bar" id="protoBar">
+    <button class="proto-chip" id="btnSimToggle" type="button">พรีวิวจอมือถือ</button>
+    <div class="proto-sep"></div>
+    <button class="proto-chip" id="btnOpenTab" type="button">เปิดแท็บแยก ↗</button>
+  </div>
+
   <!-- FR-3.2 Audio Control Sheet -->
   <aside class="audio-sheet" id="audioSheet" role="dialog" aria-label="Audio Settings">
     <h2 class="sheet-title">เสียง</h2>
@@ -845,7 +1134,7 @@
     <div>
       <div class="section-label">ระดับเสียง</div>
       <div class="vol-card is-focused" id="volCard">
-        <div class="vol-header">
+        <div class="vol-header" id="volHeader">
           <span class="vol-value" id="sheetVolValue">70%</span>
           <span class="vol-mute-hint" id="sheetMuteHint">กด Enter เพื่อปิดเสียง</span>
         </div>
@@ -876,7 +1165,7 @@
     </div>
   </div>
 
-  <!-- Fullscreen Streaming App Viewport -->
+  <!-- Fullscreen Streaming App Viewport (Prototype Mock) -->
   <div class="app-viewport" id="appViewport">
     <button class="app-return-pill" id="btnReturnHome" type="button">
       <span>F12</span>
@@ -886,10 +1175,21 @@
       <div class="stream-hero">
         <div class="stream-brand-label" id="streamBrandLabel">YOUTUBE</div>
         <h2 id="streamHeroTitle">Alpine Horizon 4K HDR</h2>
-        <p id="streamHeroDesc">สารคดีภาพความละเอียดสูง • ใช้ปุ่มลูกศรเลื่อนรายการ และกด F12 หรือ Alt+Home เพื่อกลับหน้าหลัก</p>
+        <p id="streamHeroDesc">สารคดีภาพความละเอียดสูง • ใช้รีโมทมือถือหรือปุ่มลูกศรเลื่อนรายการ</p>
       </div>
       <div class="stream-shelf" id="streamShelf"></div>
     </div>
+  </div>
+
+  <!-- Frameless Phone Hardware Preview -->
+  <div class="phone-preview" id="phonePreview">
+    <button class="phone-close" id="btnClosePhone" type="button" aria-label="Close Preview">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+        <line x1="18" y1="6" x2="6" y2="18"></line>
+        <line x1="6" y1="6" x2="18" y2="18"></line>
+      </svg>
+    </button>
+    <iframe id="phoneFrame" title="DSSI Remote Preview"></iframe>
   </div>
 
   <!-- Clean Exit View -->
@@ -902,15 +1202,212 @@
 
   <script>
     (() => {
+      /* Offline ISO/IEC 18004 QR Code SVG Generator (Byte Mode, ECC-L, v1..v5) */
+      const QR_VERSIONS = [
+        null,
+        { size: 21, total: 26, data: 19, ec: 7, align: [] },
+        { size: 25, total: 44, data: 34, ec: 10, align: [6, 18] },
+        { size: 29, total: 70, data: 55, ec: 15, align: [6, 22] },
+        { size: 33, total: 100, data: 80, ec: 20, align: [6, 26] },
+        { size: 37, total: 134, data: 108, ec: 26, align: [6, 30] },
+      ];
+
+      const GF_EXP = new Uint8Array(512);
+      const GF_LOG = new Uint8Array(256);
+      (() => {
+        let x = 1;
+        for (let i = 0; i < 255; i++) {
+          GF_EXP[i] = x;
+          GF_LOG[x] = i;
+          x <<= 1;
+          if (x & 0x100) x ^= 0x11d;
+        }
+        for (let i = 255; i < 512; i++) GF_EXP[i] = GF_EXP[i - 255];
+      })();
+
+      function gfMul(a, b) {
+        return a === 0 || b === 0 ? 0 : GF_EXP[GF_LOG[a] + GF_LOG[b]];
+      }
+
+      function rsEncode(data, ecLen) {
+        let gen = [1];
+        for (let i = 0; i < ecLen; i++) {
+          const next = new Array(gen.length + 1).fill(0);
+          const root = GF_EXP[i];
+          for (let j = 0; j < gen.length; j++) {
+            next[j] ^= gen[j];
+            next[j + 1] ^= gfMul(gen[j], root);
+          }
+          gen = next;
+        }
+        const rem = new Uint8Array(ecLen);
+        for (const byte of data) {
+          const factor = byte ^ rem[0];
+          rem.copyWithin(0, 1);
+          rem[ecLen - 1] = 0;
+          for (let j = 0; j < ecLen; j++) {
+            rem[j] ^= gfMul(gen[j + 1], factor);
+          }
+        }
+        return rem;
+      }
+
+      function createQrSvg(text) {
+        const bytes = new TextEncoder().encode(text);
+        let ver = 1;
+        while (ver <= 5 && bytes.length + 2 > QR_VERSIONS[ver].data) ver++;
+        if (ver > 5) ver = 5;
+        const spec = QR_VERSIONS[ver];
+        const payload = bytes.slice(0, spec.data - 2);
+
+        const bits = [];
+        const pushBits = (val, len) => {
+          for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1);
+        };
+        pushBits(0b0100, 4);
+        pushBits(payload.length, 8);
+        for (const b of payload) pushBits(b, 8);
+        const maxBits = spec.data * 8;
+        for (let i = 0; i < 4 && bits.length < maxBits; i++) bits.push(0);
+        while (bits.length % 8 !== 0) bits.push(0);
+
+        const dataBytes = new Uint8Array(spec.data);
+        for (let i = 0; i < bits.length / 8; i++) {
+          let v = 0;
+          for (let b = 0; b < 8; b++) v = (v << 1) | bits[i * 8 + b];
+          dataBytes[i] = v;
+        }
+        const pads = [0xec, 0x11];
+        for (let i = bits.length / 8, p = 0; i < spec.data; i++, p ^= 1) {
+          dataBytes[i] = pads[p];
+        }
+
+        const ecBytes = rsEncode(dataBytes, spec.ec);
+        const codewords = new Uint8Array(spec.total);
+        codewords.set(dataBytes, 0);
+        codewords.set(ecBytes, spec.data);
+
+        const n = spec.size;
+        const grid = Array.from({ length: n }, () => new Uint8Array(n));
+        const reserved = Array.from({ length: n }, () => new Uint8Array(n));
+
+        const setMod = (r, c, dark) => {
+          if (r >= 0 && r < n && c >= 0 && c < n) {
+            grid[r][c] = dark ? 1 : 0;
+            reserved[r][c] = 1;
+          }
+        };
+
+        const placeFinder = (row, col) => {
+          for (let r = -1; r <= 7; r++) {
+            for (let c = -1; c <= 7; c++) {
+              const inOuter = r >= 0 && r <= 6 && c >= 0 && c <= 6;
+              const onBorder = r === 0 || r === 6 || c === 0 || c === 6;
+              const inInner = r >= 2 && r <= 4 && c >= 2 && c <= 4;
+              setMod(row + r, col + c, inOuter && (onBorder || inInner));
+            }
+          }
+        };
+        placeFinder(0, 0);
+        placeFinder(0, n - 7);
+        placeFinder(n - 7, 0);
+
+        for (let i = 8; i < n - 8; i++) {
+          setMod(6, i, i % 2 === 0);
+          setMod(i, 6, i % 2 === 0);
+        }
+
+        for (const ar of spec.align) {
+          for (const ac of spec.align) {
+            if (reserved[ar][ac]) continue;
+            for (let r = -2; r <= 2; r++) {
+              for (let c = -2; c <= 2; c++) {
+                setMod(ar + r, ac + c, Math.max(Math.abs(r), Math.abs(c)) !== 1);
+              }
+            }
+          }
+        }
+
+        setMod(n - 8, 8, true);
+        for (let i = 0; i < 9; i++) {
+          if (!reserved[8][i]) reserved[8][i] = 1;
+          if (!reserved[i][8]) reserved[i][8] = 1;
+        }
+        for (let i = 0; i < 8; i++) {
+          reserved[8][n - 1 - i] = 1;
+          reserved[n - 1 - i][8] = 1;
+        }
+
+        let bitIdx = 0;
+        const totalBits = codewords.length * 8;
+        let upward = true;
+        for (let col = n - 1; col >= 1; col -= 2) {
+          if (col === 6) col--;
+          for (let step = 0; step < n; step++) {
+            const r = upward ? n - 1 - step : step;
+            for (let dx = 0; dx < 2; dx++) {
+              const c = col - dx;
+              if (reserved[r][c]) continue;
+              let bit = 0;
+              if (bitIdx < totalBits) {
+                bit = (codewords[bitIdx >> 3] >> (7 - (bitIdx & 7))) & 1;
+                bitIdx++;
+              }
+              if ((r + c) % 2 === 0) bit ^= 1;
+              grid[r][c] = bit;
+            }
+          }
+          upward = !upward;
+        }
+
+        const fmt = 0x77c4;
+        const fmtCoordsA = [
+          [8, 0], [8, 1], [8, 2], [8, 3], [8, 4], [8, 5], [8, 7], [8, 8],
+          [7, 8], [5, 8], [4, 8], [3, 8], [2, 8], [1, 8], [0, 8],
+        ];
+        for (let i = 0; i < 15; i++) {
+          const bit = (fmt >> (14 - i)) & 1;
+          const [r, c] = fmtCoordsA[i];
+          grid[r][c] = bit;
+          if (i < 7) grid[n - 1 - i][8] = bit;
+          else grid[8][n - 15 + i] = bit;
+        }
+
+        let path = "";
+        for (let r = 0; r < n; r++) {
+          for (let c = 0; c < n; c++) {
+            if (grid[r][c]) path += `M${c},${r}h1v1h-1z`;
+          }
+        }
+        return `<svg viewBox="-1 -1 ${n + 2} ${n + 2}" shape-rendering="crispEdges" xmlns="http://www.w3.org/2000/svg"><rect x="-1" y="-1" width="${n + 2}" height="${n + 2}" fill="#ffffff"/><path d="${path}" fill="#09090b"/></svg>`;
+      }
+
+      /* State & Bidirectional Remote Bridge */
+      const CHANNEL_NAME = "dssi-smart-tv-remote-v1";
+
+      function randomToken() {
+        const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        let out = "";
+        for (let i = 0; i < 6; i++) out += chars[Math.floor(Math.random() * chars.length)];
+        return out;
+      }
+
       const state = {
-        row: 1,            // 0 = topbar [audio, exit], 1 = apps [youtube, netflix]
+        row: 1,
         col: 0,
-        activeApp: null,   // null | "youtube" | "netflix"
+        activeApp: null,
         shelfIdx: 0,
+        playing: true,
         launching: false,
-        overlay: null,     // null | "audio" | "exit"
-        audioIdx: 0,       // 0 = volume, 1..n = sinks
-        exitIdx: 0,        // 0 = cancel, 1 = confirm
+        overlay: null,     // null | "remote" | "audio" | "exit"
+        qrIdx: 1,          // 0 = reset, 1 = done
+        audioIdx: 0,
+        exitIdx: 0,
+        phoneOpen: false,
+        remote: {
+          token: randomToken(),
+          clients: new Map(),
+        },
         audio: {
           volume: 70,
           muted: false,
@@ -926,7 +1423,7 @@
         youtube: {
           label: "YOUTUBE",
           items: [
-            { title: "Alpine Horizon 4K HDR", meta: "4K • 60fps", desc: "สารคดีธรรมชาติความละเอียดสูง — กด F12 หรือ Alt+Home เพื่อกลับหน้าหลัก" },
+            { title: "Alpine Horizon 4K HDR", meta: "4K • 60fps", desc: "สารคดีธรรมชาติความละเอียดสูง — ใช้รีโมทมือถือหรือปุ่มลูกศรเลื่อนรายการ" },
             { title: "Tokyo Night Walk", meta: "Ambience • 1:12:00", desc: "บรรยากาศเดินเล่นยามค่ำคืนในโตเกียวพร้อมเสียงสเตอริโอ" },
             { title: "Minimal Architecture", meta: "Design • 18:40", desc: "พาชมงานสถาปัตยกรรมมินิมอลร่วมสมัยในญี่ปุ่นและสแกนดิเนเวีย" },
             { title: "Late Night Jazz Live", meta: "Live • 12K watching", desc: "สตรีมดนตรีแจ๊สผ่อนคลายตลอด 24 ชั่วโมง" },
@@ -935,7 +1432,7 @@
         netflix: {
           label: "NETFLIX",
           items: [
-            { title: "THE SILENT SEA", meta: "4K Ultra HD • Dolby Atmos", desc: "ซีรีส์ไซไฟระทึกขวัญ — กด F12 หรือ Alt+Home เพื่อกลับหน้าหลัก" },
+            { title: "THE SILENT SEA", meta: "4K Ultra HD • Dolby Atmos", desc: "ซีรีส์ไซไฟระทึกขวัญ — กดปุ่ม Home บนรีโมทมือถือหรือ F12 เพื่อกลับหน้าหลัก" },
             { title: "DARK", meta: "3 Seasons • HD", desc: "ปริศนาการหายตัวไปที่เชื่อมโยงสี่ครอบครัวข้ามกาลเวลา" },
             { title: "OUR PLANET", meta: "4K Ultra HD • HDR", desc: "สัมผัสความงดงามของธรรมชาติจากทั่วทุกมุมโลก" },
             { title: "DRIVE TO SURVIVE", meta: "Documentary • 4K", desc: "เบื้องหลังการแข่งขัน Formula 1 ฤดูกาลล่าสุด" },
@@ -944,8 +1441,12 @@
       };
 
       // Elements
+      const btnRemote = document.getElementById("btnRemote");
       const btnAudio = document.getElementById("btnAudio");
       const btnExit = document.getElementById("btnExit");
+      const topbarRemoteDot = document.getElementById("topbarRemoteDot");
+      const topbarRemoteCount = document.getElementById("topbarRemoteCount");
+
       const cardYoutube = document.getElementById("cardYoutube");
       const cardNetflix = document.getElementById("cardNetflix");
       const audioIcon = document.getElementById("audioIcon");
@@ -955,8 +1456,26 @@
       const clockDate = document.getElementById("clockDate");
 
       const scrim = document.getElementById("scrim");
+      const remoteModal = document.getElementById("remoteModal");
+      const qrStatus = document.getElementById("qrStatus");
+      const qrStatusText = document.getElementById("qrStatusText");
+      const qrBox = document.getElementById("qrBox");
+      const qrHostText = document.getElementById("qrHostText");
+      const qrTokenText = document.getElementById("qrTokenText");
+      const btnRegenQr = document.getElementById("btnRegenQr");
+      const btnCloseQr = document.getElementById("btnCloseQr");
+
+      const protoBar = document.getElementById("protoBar");
+      const btnSimToggle = document.getElementById("btnSimToggle");
+      const btnOpenTab = document.getElementById("btnOpenTab");
+
+      const phonePreview = document.getElementById("phonePreview");
+      const phoneFrame = document.getElementById("phoneFrame");
+      const btnClosePhone = document.getElementById("btnClosePhone");
+
       const audioSheet = document.getElementById("audioSheet");
       const volCard = document.getElementById("volCard");
+      const volHeader = document.getElementById("volHeader");
       const sheetVolValue = document.getElementById("sheetVolValue");
       const sheetMuteHint = document.getElementById("sheetMuteHint");
       const volTrack = document.getElementById("volTrack");
@@ -980,11 +1499,10 @@
       const toastEl = document.getElementById("toast");
 
       const grid = [
-        [btnAudio, btnExit],
+        [btnRemote, btnAudio, btnExit],
         [cardYoutube, cardNetflix],
       ];
 
-      // Toast
       let toastTimer = null;
       function showToast(msg) {
         toastEl.textContent = msg;
@@ -993,7 +1511,6 @@
         toastTimer = setTimeout(() => toastEl.classList.remove("is-visible"), 2200);
       }
 
-      // Clock
       function updateClock() {
         const now = new Date();
         clockTime.textContent =
@@ -1017,7 +1534,7 @@
         document.body.classList.remove("cursor-hidden");
         clearTimeout(cursorTimer);
         cursorTimer = setTimeout(() => {
-          if (!state.activeApp && !exitedView.classList.contains("is-active")) {
+          if (!state.activeApp && !state.phoneOpen && !exitedView.classList.contains("is-active")) {
             document.body.classList.add("cursor-hidden");
           }
         }, 3000);
@@ -1026,10 +1543,95 @@
       window.addEventListener("mousedown", wakeCursor, { passive: true });
       wakeCursor();
 
-      // FR-1.3 Focus Rendering & Persistence
+      // Remote Bridge
+      let bc = null;
+      try {
+        bc = new BroadcastChannel(CHANNEL_NAME);
+      } catch {}
+      const popupWindows = new Set();
+
+      function getRemoteTargetUrl() {
+        try {
+          return new URL(`./remote.html?t=${state.remote.token}`, window.location.href).href;
+        } catch {
+          return `./remote.html?t=${state.remote.token}`;
+        }
+      }
+
+      function getHostLabel() {
+        if (window.location.protocol === "http:" || window.location.protocol === "https:") {
+          return window.location.host;
+        }
+        return "192.168.1.45:8765";
+      }
+
+      function broadcastToRemotes(payload) {
+        const msg = {
+          channel: CHANNEL_NAME,
+          token: state.remote.token,
+          activeApp: state.activeApp,
+          volume: state.audio.volume,
+          muted: state.audio.muted,
+          connectedCount: state.remote.clients.size,
+          ...payload,
+        };
+        if (bc) {
+          try { bc.postMessage(msg); } catch {}
+        }
+        if (state.phoneOpen && phoneFrame.contentWindow) {
+          try { phoneFrame.contentWindow.postMessage(msg, "*"); } catch {}
+        }
+        popupWindows.forEach((win) => {
+          if (win.closed) popupWindows.delete(win);
+          else {
+            try { win.postMessage(msg, "*"); } catch {}
+          }
+        });
+      }
+
+      function syncStateToRemotes() {
+        broadcastToRemotes({ type: "state" });
+      }
+
+      function renderRemoteModal() {
+        const count = state.remote.clients.size;
+        const online = count > 0;
+
+        topbarRemoteDot.classList.toggle("is-visible", online);
+        topbarRemoteCount.textContent = online ? String(count) : "";
+
+        qrStatus.classList.toggle("is-online", online);
+        qrStatusText.textContent = online ? `เชื่อมต่อแล้ว ${count} เครื่อง` : "รอการเชื่อมต่อ";
+
+        const targetUrl = getRemoteTargetUrl();
+        const qrContent = targetUrl.length <= 104 ? targetUrl : `http://${getHostLabel()}/?t=${state.remote.token}`;
+        qrBox.innerHTML = createQrSvg(qrContent);
+        qrHostText.textContent = getHostLabel();
+        qrTokenText.textContent = state.remote.token;
+
+        btnSimToggle.textContent = state.phoneOpen ? "ซ่อนพรีวิวมือถือ" : "พรีวิวจอมือถือ";
+        btnRegenQr.classList.toggle("is-focused", state.qrIdx === 0);
+        btnCloseQr.classList.toggle("is-focused", state.qrIdx === 1);
+      }
+
+      setInterval(() => {
+        const now = Date.now();
+        let changed = false;
+        for (const [id, seen] of state.remote.clients.entries()) {
+          if (now - seen > 7000) {
+            state.remote.clients.delete(id);
+            changed = true;
+          }
+        }
+        if (changed) renderRemoteModal();
+      }, 3000);
+
+      // Focus Rendering (FR-1.3)
       function renderFocus() {
         grid.flat().forEach((el) => el.classList.remove("is-focused"));
-        const target = grid[state.row][state.col];
+        const rowItems = grid[state.row];
+        if (state.col >= rowItems.length) state.col = rowItems.length - 1;
+        const target = rowItems[state.col];
         if (target) target.classList.add("is-focused");
 
         if (state.row === 1 && state.col === 0) {
@@ -1096,6 +1698,7 @@
         });
 
         renderAudioFocus();
+        syncStateToRemotes();
       }
 
       function renderAudioFocus() {
@@ -1116,6 +1719,12 @@
         renderAudio();
       }
 
+      volHeader.addEventListener("click", (e) => {
+        e.stopPropagation();
+        state.audio.muted = !state.audio.muted;
+        renderAudio();
+      });
+
       volTrack.addEventListener("click", (e) => {
         e.stopPropagation();
         const rect = volTrack.getBoundingClientRect();
@@ -1124,7 +1733,29 @@
         setVolume(pct);
       });
 
+      // Overlays
+      function closeOverlays() {
+        state.overlay = null;
+        scrim.classList.remove("is-open");
+        remoteModal.classList.remove("is-open");
+        protoBar.classList.remove("is-visible");
+        audioSheet.classList.remove("is-open");
+        exitDialog.classList.remove("is-open");
+        renderFocus();
+      }
+
+      function openRemoteModal() {
+        closeOverlays();
+        state.overlay = "remote";
+        state.qrIdx = 1;
+        scrim.classList.add("is-open");
+        remoteModal.classList.add("is-open");
+        protoBar.classList.add("is-visible");
+        renderRemoteModal();
+      }
+
       function openAudio() {
+        closeOverlays();
         state.overlay = "audio";
         state.audioIdx = 0;
         scrim.classList.add("is-open");
@@ -1132,15 +1763,8 @@
         renderAudio();
       }
 
-      function closeOverlays() {
-        state.overlay = null;
-        scrim.classList.remove("is-open");
-        audioSheet.classList.remove("is-open");
-        exitDialog.classList.remove("is-open");
-        renderFocus();
-      }
-
       function openExit() {
+        closeOverlays();
         state.overlay = "exit";
         state.exitIdx = 0;
         scrim.classList.add("is-open");
@@ -1153,12 +1777,68 @@
         btnConfirmExit.classList.toggle("is-focused", state.exitIdx === 1);
       }
 
-      // FR-1.4 & FR-2 App Launch / Close
+      // Phone Simulator & Token Reset
+      function togglePhonePreview(force) {
+        const next = typeof force === "boolean" ? force : !state.phoneOpen;
+        state.phoneOpen = next;
+        if (next) {
+          phoneFrame.src = `./remote.html?t=${state.remote.token}`;
+          phonePreview.classList.add("is-open");
+          document.body.classList.remove("cursor-hidden");
+          if (state.overlay === "remote") closeOverlays();
+        } else {
+          phonePreview.classList.remove("is-open");
+          phoneFrame.src = "about:blank";
+        }
+        renderRemoteModal();
+      }
+
+      function regenerateToken() {
+        const oldClients = Array.from(state.remote.clients.keys());
+        state.remote.token = randomToken();
+        state.remote.clients.clear();
+        oldClients.forEach((cid) => {
+          broadcastToRemotes({ type: "token_rejected", targetClientId: cid });
+        });
+        renderRemoteModal();
+        showToast("สร้างรหัสเชื่อมต่อใหม่แล้ว");
+      }
+
+      btnRegenQr.addEventListener("mouseenter", () => {
+        state.qrIdx = 0;
+        renderRemoteModal();
+      });
+      btnCloseQr.addEventListener("mouseenter", () => {
+        state.qrIdx = 1;
+        renderRemoteModal();
+      });
+
+      qrBox.addEventListener("click", () => togglePhonePreview());
+      btnSimToggle.addEventListener("click", (e) => {
+        e.stopPropagation();
+        togglePhonePreview();
+      });
+      btnOpenTab.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const win = window.open(getRemoteTargetUrl(), "_blank", "width=392,height=740");
+        if (win) popupWindows.add(win);
+      });
+      btnRegenQr.addEventListener("click", (e) => {
+        e.stopPropagation();
+        regenerateToken();
+      });
+      btnCloseQr.addEventListener("click", (e) => {
+        e.stopPropagation();
+        closeOverlays();
+      });
+      btnClosePhone.addEventListener("click", () => togglePhonePreview(false));
+
+      // Streaming Shelf & App Launch
       function renderShelf() {
         if (!state.activeApp) return;
         const data = shelfContent[state.activeApp];
         const current = data.items[state.shelfIdx];
-        streamBrandLabel.textContent = data.label;
+        streamBrandLabel.textContent = `${data.label}${state.playing ? "" : " · หยุดชั่วคราว"}`;
         streamHeroTitle.textContent = current.title;
         streamHeroDesc.textContent = current.desc;
 
@@ -1179,7 +1859,18 @@
       }
 
       function launchApp(appId) {
-        if (state.launching || state.activeApp) return;
+        if (state.launching || state.activeApp === appId) return;
+        closeOverlays();
+
+        if (state.activeApp) {
+          state.activeApp = null;
+          appViewport.classList.remove("is-active");
+        }
+
+        state.row = 1;
+        state.col = appId === "youtube" ? 0 : 1;
+        renderFocus();
+
         state.launching = true;
         const activeTile = appId === "youtube" ? cardYoutube : cardNetflix;
         const otherTile = appId === "youtube" ? cardNetflix : cardYoutube;
@@ -1190,6 +1881,7 @@
           state.launching = false;
           state.activeApp = appId;
           state.shelfIdx = 0;
+          state.playing = true;
           activeTile.classList.remove("is-launching");
           otherTile.classList.remove("is-locked");
 
@@ -1198,7 +1890,8 @@
           renderShelf();
           appViewport.classList.add("is-active");
           document.body.classList.remove("cursor-hidden");
-        }, 700);
+          syncStateToRemotes();
+        }, 650);
       }
 
       function closeApp() {
@@ -1207,14 +1900,18 @@
         appViewport.classList.remove("is-active");
         renderFocus();
         wakeCursor();
+        syncStateToRemotes();
       }
 
       // Click bindings
+      btnRemote.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (!state.launching) openRemoteModal();
+      });
       btnAudio.addEventListener("click", (e) => {
         e.stopPropagation();
         if (!state.launching) openAudio();
       });
-
       btnExit.addEventListener("click", (e) => {
         e.stopPropagation();
         if (!state.launching) openExit();
@@ -1227,7 +1924,6 @@
         renderFocus();
         launchApp("youtube");
       });
-
       cardNetflix.addEventListener("click", (e) => {
         e.stopPropagation();
         state.row = 1;
@@ -1237,6 +1933,11 @@
       });
 
       scrim.addEventListener("click", closeOverlays);
+      remoteModal.addEventListener("click", (e) => e.stopPropagation());
+      protoBar.addEventListener("click", (e) => e.stopPropagation());
+      audioSheet.addEventListener("click", (e) => e.stopPropagation());
+      exitDialog.addEventListener("click", (e) => e.stopPropagation());
+
       btnCancelExit.addEventListener("click", closeOverlays);
       btnConfirmExit.addEventListener("click", () => {
         closeOverlays();
@@ -1253,64 +1954,73 @@
         wakeCursor();
       });
 
-      // Keyboard navigation
-      window.addEventListener("keydown", (e) => {
+      // Unified Navigation Dispatcher
+      function dispatchNavigationKey(keyName) {
         if (exitedView.classList.contains("is-active")) {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            btnReopen.click();
+          if (keyName === "Enter" || keyName === "Home") btnReopen.click();
+          return;
+        }
+
+        if (keyName === "Home") {
+          if (state.activeApp) closeApp();
+          else if (state.overlay) closeOverlays();
+          else {
+            state.row = 1;
+            state.col = 0;
+            renderFocus();
           }
           return;
         }
 
-        // Active Streaming App (FR-2.5)
         if (state.activeApp) {
-          if (e.key === "F12" || (e.altKey && e.key === "Home")) {
-            e.preventDefault();
-            closeApp();
-            return;
-          }
-          if (e.key === "ArrowRight") {
-            e.preventDefault();
+          if (keyName === "ArrowRight") {
             state.shelfIdx = (state.shelfIdx + 1) % 4;
             renderShelf();
-          } else if (e.key === "ArrowLeft") {
-            e.preventDefault();
+          } else if (keyName === "ArrowLeft") {
             state.shelfIdx = (state.shelfIdx + 3) % 4;
             renderShelf();
-          } else if (e.key === "Escape") {
-            e.preventDefault();
-            showToast("ย้อนกลับภายในแอป (กด F12 เพื่อกลับหน้าหลัก)");
+          } else if (keyName === "Enter") {
+            const current = shelfContent[state.activeApp].items[state.shelfIdx];
+            state.playing = true;
+            renderShelf();
+            showToast(`กำลังเล่น ${current.title}`);
+          } else if (keyName === "PlayPause") {
+            state.playing = !state.playing;
+            renderShelf();
+          } else if (keyName === "Escape") {
+            showToast("ย้อนกลับภายในแอป (กด F12 หรือปุ่มทีวีบนรีโมทเพื่อกลับหน้าหลัก)");
           }
           return;
         }
 
-        // Audio Sheet
+        if (state.overlay === "remote") {
+          if (keyName === "Escape") {
+            closeOverlays();
+          } else if (keyName === "ArrowLeft" || keyName === "ArrowRight") {
+            state.qrIdx = state.qrIdx === 0 ? 1 : 0;
+            renderRemoteModal();
+          } else if (keyName === "Enter") {
+            if (state.qrIdx === 0) regenerateToken();
+            else closeOverlays();
+          }
+          return;
+        }
+
         if (state.overlay === "audio") {
           const max = state.audio.sinks.length;
-          if (e.key === "Escape") {
-            e.preventDefault();
+          if (keyName === "Escape") {
             closeOverlays();
-          } else if (e.key === "ArrowDown") {
-            e.preventDefault();
+          } else if (keyName === "ArrowDown") {
             state.audioIdx = Math.min(max, state.audioIdx + 1);
             renderAudioFocus();
-          } else if (e.key === "ArrowUp") {
-            e.preventDefault();
+          } else if (keyName === "ArrowUp") {
             state.audioIdx = Math.max(0, state.audioIdx - 1);
             renderAudioFocus();
-          } else if (e.key === "ArrowLeft" && state.audioIdx === 0) {
-            e.preventDefault();
+          } else if (keyName === "ArrowLeft" && state.audioIdx === 0) {
             setVolume(state.audio.volume - 5);
-          } else if (e.key === "ArrowRight" && state.audioIdx === 0) {
-            e.preventDefault();
+          } else if (keyName === "ArrowRight" && state.audioIdx === 0) {
             setVolume(state.audio.volume + 5);
-          } else if (e.key.toLowerCase() === "m") {
-            e.preventDefault();
-            state.audio.muted = !state.audio.muted;
-            renderAudio();
-          } else if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
+          } else if (keyName === "Enter") {
             if (state.audioIdx === 0) {
               state.audio.muted = !state.audio.muted;
               renderAudio();
@@ -1321,51 +2031,139 @@
           return;
         }
 
-        // Exit Dialog
         if (state.overlay === "exit") {
-          if (e.key === "Escape") {
-            e.preventDefault();
+          if (keyName === "Escape") {
             closeOverlays();
-          } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
-            e.preventDefault();
+          } else if (keyName === "ArrowLeft" || keyName === "ArrowRight") {
             state.exitIdx = state.exitIdx === 0 ? 1 : 0;
             renderExitFocus();
-          } else if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
+          } else if (keyName === "Enter") {
             if (state.exitIdx === 0) closeOverlays();
             else btnConfirmExit.click();
           }
           return;
         }
 
-        // Home Launcher
         if (state.launching) return;
 
-        if ((e.ctrlKey && e.key.toLowerCase() === "q") || (!e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === "q")) {
-          e.preventDefault();
-          openExit();
+        const rowLen = grid[state.row].length;
+        if (keyName === "ArrowRight") {
+          state.col = (state.col + 1) % rowLen;
+          renderFocus();
+        } else if (keyName === "ArrowLeft") {
+          state.col = (state.col - 1 + rowLen) % rowLen;
+          renderFocus();
+        } else if (keyName === "ArrowUp") {
+          if (state.row === 1) {
+            state.row = 0;
+            state.col = state.col === 0 ? 0 : 1;
+            renderFocus();
+          }
+        } else if (keyName === "ArrowDown") {
+          if (state.row === 0) {
+            state.row = 1;
+            state.col = state.col >= 2 ? 1 : state.col;
+            renderFocus();
+          }
+        } else if (keyName === "Enter") {
+          grid[state.row][state.col].click();
+        }
+      }
+
+      // Incoming Remote Messages
+      function handleRemoteMessage(msg, sourceWindow) {
+        if (!msg || msg.channel !== CHANNEL_NAME || !msg.clientId) return;
+        if (sourceWindow && sourceWindow !== window && sourceWindow !== phoneFrame.contentWindow) {
+          popupWindows.add(sourceWindow);
+        }
+
+        if (msg.type === "bye") {
+          state.remote.clients.delete(msg.clientId);
+          renderRemoteModal();
           return;
         }
 
-        if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        if (msg.token && msg.token !== state.remote.token) {
+          broadcastToRemotes({ type: "token_rejected", targetClientId: msg.clientId });
+          return;
+        }
+
+        const isNew = !state.remote.clients.has(msg.clientId);
+        state.remote.clients.set(msg.clientId, Date.now());
+        if (isNew) {
+          renderRemoteModal();
+          syncStateToRemotes();
+          showToast("เชื่อมต่อรีโมทแล้ว");
+        } else if (msg.type === "hello" || msg.type === "ping") {
+          syncStateToRemotes();
+          return;
+        }
+
+        if (msg.type === "nav") {
+          const map = {
+            up: "ArrowUp",
+            down: "ArrowDown",
+            left: "ArrowLeft",
+            right: "ArrowRight",
+            select: "Enter",
+            back: "Escape",
+            home: "Home",
+            play_pause: "PlayPause",
+          };
+          if (state.overlay === "remote") {
+            closeOverlays();
+          }
+          if (map[msg.key]) dispatchNavigationKey(map[msg.key]);
+        } else if (msg.type === "volume") {
+          setVolume(state.audio.volume + (Number(msg.delta) || 0));
+        } else if (msg.type === "mute_toggle") {
+          state.audio.muted = !state.audio.muted;
+          renderAudio();
+        } else if (msg.type === "launch" && (msg.appId === "youtube" || msg.appId === "netflix")) {
+          launchApp(msg.appId);
+        }
+      }
+
+      if (bc) bc.addEventListener("message", (e) => handleRemoteMessage(e.data, null));
+      window.addEventListener("message", (e) => handleRemoteMessage(e.data, e.source));
+
+      // Keyboard Navigation
+      window.addEventListener("keydown", (e) => {
+        if (e.key === "F12" || (e.altKey && e.key === "Home")) {
           e.preventDefault();
-          state.col = state.col === 0 ? 1 : 0;
-          renderFocus();
-        } else if (e.key === "ArrowUp") {
+          dispatchNavigationKey("Home");
+          return;
+        }
+
+        if (!state.activeApp && !state.overlay && !state.launching && !exitedView.classList.contains("is-active")) {
+          if ((e.ctrlKey && e.key.toLowerCase() === "q") || (!e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === "q")) {
+            e.preventDefault();
+            openExit();
+            return;
+          }
+          if (!e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === "r") {
+            e.preventDefault();
+            openRemoteModal();
+            return;
+          }
+        }
+
+        if (state.overlay === "audio" && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === "m") {
           e.preventDefault();
-          state.row = 0;
-          renderFocus();
-        } else if (e.key === "ArrowDown") {
+          state.audio.muted = !state.audio.muted;
+          renderAudio();
+          return;
+        }
+
+        const handled = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", " ", "Escape"];
+        if (handled.includes(e.key)) {
           e.preventDefault();
-          state.row = 1;
-          renderFocus();
-        } else if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          grid[state.row][state.col].click();
+          dispatchNavigationKey(e.key === " " ? "Enter" : e.key);
         }
       });
 
       renderAudio();
+      renderRemoteModal();
       renderFocus();
     })();
   </script>

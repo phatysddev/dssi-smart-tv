@@ -14,6 +14,9 @@
   - เปิด Netflix (`https://www.netflix.com`) ผ่าน Google Chrome แท้เพื่อรองรับ Widevine DRM
   - แยก Browser Profile เฉพาะโหมดทีวีไว้ที่ `~/.local/share/smarttv-launcher/chrome-profile` เพื่อจำ Login แยกจากเบราว์เซอร์หลักและควบคุม Process ได้แม่นยำ
 - **Global Return-to-Home Shortcut:** กด `F12` หรือ `Alt+Home` ขณะดูสตรีมมิ่งเพื่อปิดแอปอย่างนุ่มนวล (`SIGTERM`) และสลับกลับมาหน้า Launcher ทันที
+- **Mobile Web Remote (สแกน QR Code ใช้มือถือเป็นรีโมท):**
+  - สแกน QR Code จากบนหน้าจอทีวีเพื่อเปิดหน้าเว็บรีโมทบนสมาร์ทโฟนผ่านวง Wi-Fi เดียวกันทันทีโดยไม่ต้องลงแอป
+  - รองรับ D-Pad / Touchpad, ปุ่ม Back / Home / Play-Pause, ปรับระดับเสียง/Mute แบบซิงก์สองทาง และปุ่มลัดเปิด YouTube / Netflix ทั้งขณะอยู่หน้าหลักและขณะดูสตรีมมิ่ง
 - **OS Audio & Power Integration:**
   - ป้องกันจอดับ/เครื่องหลับอัตโนมัติตลอดเวลาที่เปิด Launcher ด้วย `systemd-inhibit`
   - ปรับระดับเสียงและสลับช่องสัญญาณเสียงออก HDMI ผ่าน `wpctl` (PipeWire) บนหน้าหลักโดยตรง
@@ -93,6 +96,7 @@ npm run tauri build
 | :--- | :--- | :--- |
 | `ArrowLeft` / `ArrowRight` | เลื่อนสลับ Focus ระหว่างการ์ดแอปและปุ่มบนหน้าจอ | หน้า Home Launcher |
 | `Enter` / `Space` | เปิดแอปหรือกดปุ่มที่กำลัง Focus อยู่ | หน้า Home Launcher |
+| `R` | เปิดหน้าต่าง QR Code สำหรับเชื่อมสมาร์ทโฟนเป็นรีโมท | หน้า Home Launcher |
 | `F12` หรือ `Alt+Home` | ปิดแอปสตรีมมิ่งที่เปิดอยู่และกลับสู่หน้าหลักทันที | **Global** (ใช้ได้ขณะดู YouTube/Netflix) |
 | `Ctrl+Q` (หรือ `Q` บนหน้า Home) | ปิดโปรแกรม Smart TV Launcher กลับสู่ Ubuntu Desktop | หน้า Home Launcher |
 

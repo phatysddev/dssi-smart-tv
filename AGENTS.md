@@ -1,17 +1,17 @@
 # AGENTS.md — AI Agent Development Guide
 
-เอกสารนี้กำหนดบริบท สถาปัตยกรรม และกฎเหล็กสำหรับการพัฒนาโปรเจกต์ **DSSI Smart TV Launcher** เพื่อให้ AI Coding Agents ทำงานได้สอดคล้องกับความต้องการของระบบโดยไม่เกิดบั๊กด้าน Process Lifecycle, Window Focus หรือ UX บนโหมดทีวี
+เอกสารนี้กำหนดบริบท สถาปัตยกรรม และกฎเหล็กสำหรับการพัฒนาโปรเจกต์ **DSSI Smart TV Launcher** เพื่อให้ AI Coding Agents ทำงานได้สอดคล้องกับความต้องการของระบบโดยไม่เกิดบั๊กด้าน Process Lifecycle, Window Focus, Mobile Remote Routing หรือ UX บนโหมดทีวี
 
-ก่อนเริ่มเขียนโค้ดหรือแก้ไขฟีเจอร์ใดๆ **ให้อ่านเอกสารต้นฉบับที่ [`docs/REQUIREMENT.md`](docs/REQUIREMENT.md) เสมอ**
+ก่อนเริ่มเขียนโค้ดหรือแก้ไขฟีเจอร์ใดๆ **ให้อ่านเอกสารต้นฉบับที่ [`docs/REQUIREMENT.md`](docs/REQUIREMENT.md) และต้นแบบ UI ใน [`docs/prototype/`](docs/prototype/) เสมอ**
 
 ---
 
 ## 1. Project Summary & Stack
 
-- **เป้าหมาย:** แอปพลิเคชัน Smart TV Launcher (Big Picture Mode / 10-foot UI) บน Ubuntu Linux สำหรับเปิดใช้งาน YouTube TV และ Netflix แบบเต็มจอเสมือนสมาร์ททีวี (ขอบเขต MVP ครอบคลุมเฉพาะตัวแอป ไม่รวมสคริปต์ตั้งค่า User Session ของ Ubuntu)
-- **Frontend:** **Lit** (`LitElement` Web Components) + **TypeScript** + **Vite**
-- **Backend:** **Tauri v2** + **Rust**
-- **Target OS:** Ubuntu Linux (ใช้ `google-chrome-stable`, PipeWire `wpctl` / fallback `pactl`, และ `systemd-inhibit`)
+- **เป้าหมาย:** แอปพลิเคชัน Smart TV Launcher (Big Picture Mode / 10-foot UI) บน Ubuntu Linux (พร้อมรองรับ macOS Apple Silicon) สำหรับเปิดใช้งาน YouTube TV และ Netflix แบบเต็มจอเสมือนสมาร์ททีวี พร้อมระบบ **สแกน QR Code ใช้สมาร์ทโฟนเป็นรีโมท (Mobile Web Remote)** ผ่านวง Wi-Fi / LAN เดียวกัน
+- **Frontend:** **Lit** (`LitElement` Web Components) + **TypeScript** + **Vite** (และหน้าเว็บ Mobile Remote แบบ Self-contained HTML/CSS/JS เสิร์ฟจาก Rust)
+- **Backend:** **Tauri v2** + **Rust** (รวม Embedded Local HTTP + WebSocket Server สำหรับรีโมทมือถือ)
+- **Target OS:** Ubuntu Linux เป็นหลัก (ใช้ `google-chrome-stable`, PipeWire `wpctl` / fallback `pactl`, `systemd-inhibit`, และ `xdotool`/`libxdo` สำหรับส่งปุ่มเข้า Chrome) และรองรับ macOS Apple Silicon (`aarch64-apple-darwin`)
 
 ---
 
@@ -22,29 +22,38 @@
 ```text
 dssi-smart-tv/
 ├── docs/
-│   └── REQUIREMENT.md          # Source of Truth ของ SRS & IPC Contract
+│   ├── REQUIREMENT.md          # Source of Truth ของ SRS, IPC & WebSocket Contract
+│   └── prototype/
+│       ├── index.html          # ต้นแบบ UI หน้าจอ TV Launcher + แผ่น QR Code จับคู่รีโมท
+│       └── remote.html         # ต้นแบบ UI หน้าเว็บรีโมทบนสมาร์ทโฟน (Mobile Web Remote)
 ├── index.html                  # Entry HTML ของ Tauri WebView
 ├── package.json                # Vite + Lit + @tauri-apps/api scripts & deps
-├── tsconfig.json               # TypeScript config (เปิด experimentalDecorators สำหรับ Lit หากใช้ decorators)
+├── tsconfig.json               # TypeScript config (เปิด experimentalDecorators สำหรับ Lit)
 ├── vite.config.ts              # Vite config สำหรับ Tauri v2
 ├── src/
 │   ├── main.ts                 # Entry point โหลด root Lit component
 │   ├── ipc.ts                  # Typed wrapper สำหรับ Tauri invoke() และ listen()
-│   ├── styles/                 # Global styles / CSS variables สำหรับ 10-foot TV UI + cursor hiding
+│   ├── styles/                 # Global styles & Shared Shadow DOM reset
 │   └── components/
-│       ├── tv-app.ts           # Root shell จัดการ keyboard spatial nav, idle cursor, IPC state
-│       ├── status-bar.ts       # นาฬิกา, สถานะเสียง/Audio Sink, คำใบ้ปุ่มลัด, ปุ่ม Exit
-│       └── app-card.ts         # การ์ดแอปขนาดใหญ่ (YouTube, Netflix) พร้อม Focus/Loading states
+│       ├── tv-app.ts           # Root shell จัดการ 2D spatial nav, idle cursor, IPC & remote events
+│       ├── status-bar.ts       # ปุ่ม Remote QR, สถานะเสียง/Audio Sink, ปุ่ม Exit, นาฬิกา
+│       ├── app-card.ts         # การ์ดแอปขนาดใหญ่ (YouTube, Netflix) พร้อม Focus/Loading states
+│       ├── remote-sheet.ts     # แผ่นแสดง QR Code, URL/Token, สถานะมือถือที่เชื่อมต่อ และปุ่มรีเซ็ต
+│       ├── audio-sheet.ts      # แผ่นปรับเสียง Mute และสลับช่องสัญญาณออก (HDMI / Speakers)
+│       ├── exit-dialog.ts      # กล่องยืนยันออกจากโหมดทีวี
+│       └── toast-banner.ts     # แถบแจ้งเตือนสถานะ/ข้อผิดพลาด
 └── src-tauri/
-    ├── Cargo.toml              # Rust dependencies (tauri v2, tauri-plugin-global-shortcut, libc/nix ฯลฯ)
-    ├── tauri.conf.json         # fullscreen: true, decorations: false, bundle targets: deb, appimage
+    ├── Cargo.toml              # Rust dependencies (tauri v2, global-shortcut, tokio/axum หรือ tiny_http/tungstenite, qrcode ฯลฯ)
+    ├── tauri.conf.json         # fullscreen: true, decorations: false, bundle targets: deb, appimage, dmg
     ├── capabilities/
-    │   └── default.json        # Tauri v2 permissions (core:window, global-shortcut ฯลฯ)
+    │   └── default.json        # Tauri v2 permissions (core:window, core:event, global-shortcut)
     └── src/
         ├── main.rs / lib.rs    # Tauri builder, state registration, global shortcuts, exit cleanup hooks
         ├── app_launcher.rs     # จัดการ spawn/kill/monitor โปรเซส google-chrome-stable
-        ├── audio.rs            # เรียกใช้งาน wpctl (และ fallback pactl) อ่าน/ปรับเสียงและสลับ HDMI sink
-        └── inhibitor.rs        # จัดการโปรเซส systemd-inhibit ตลอดอายุการทำงานของแอป
+        ├── audio.rs            # เรียกใช้งาน wpctl (fallback pactl / osascript) อ่าน/ปรับเสียงและสลับ sink
+        ├── inhibitor.rs        # จัดการโปรเซส systemd-inhibit / caffeinate ตลอดอายุการทำงานของแอป
+        ├── remote_server.rs    # Embedded HTTP + WebSocket Server, QR SVG generator, Session Token & Key Router
+        └── remote_ui.html      # หน้าเว็บ Mobile Web Remote แบบฝังในไบนารี (`include_str!`)
 ```
 
 ---
@@ -53,76 +62,70 @@ dssi-smart-tv/
 
 ### 3.1 Process Management (`google-chrome-stable`)
 1. **Single Active App Guarantee (`FR-2.1`):**
-   - เก็บ Handle/PID ของโปรเซส Chrome ไว้ใน Managed State ของ Tauri (เช่น `Arc<Mutex<Option<ActiveAppProcess>>>`)
+   - เก็บสถานะโปรเซส Chrome ไว้ใน Managed State ของ Tauri พร้อม Lock ป้องกัน Race Condition
    - ก่อนเปิดแอปใหม่ ต้องเช็คและปิดโปรเซสเก่าให้จบก่อนเสมอ
 2. **Isolated Chrome Profile (`FR-2.4`):**
-   - **บังคับส่ง** `--user-data-dir=<HOME>/.local/share/smarttv-launcher/chrome-profile` ทุกครั้งที่สั่งรัน Chrome
-   - *ทำไมจึงสำคัญมาก:* หากไม่แยก `--user-data-dir` เวลาเครื่องผู้ใช้เปิด Chrome ปกติทิ้งไว้ โปรเซสใหม่จะส่งคำสั่งเปิดแท็บไปให้ Chrome ตัวเดิมแล้วปิดตัวเองทันที ทำให้ Rust เสีย `Child` PID และสั่งปิดแอปด้วยปุ่มลัดไม่ได้!
+   - **บังคับส่ง** `--user-data-dir=<HOME>/.local/share/smarttv-launcher/chrome-profile` ทุกครั้งที่สั่งรัน Chrome (พร้อมตรวจสอบและล้าง `SingletonLock` ที่ค้างจากโปรเซสที่ตายแล้วก่อนเปิด)
 3. **App-Specific URLs, Flags & User-Agent (`FR-2.2`, `FR-2.3`, `FR-2.4`):**
-   - ใช้ไบนารี `google-chrome-stable` เป็นหลัก (อาจ fallback เช็ค `google-chrome` หากจำเป็น แต่ห้ามใช้ Chromium ที่ไม่มี Widevine สำหรับ Netflix)
-   - Chrome Flags พื้นฐานที่ใช้ร่วมกัน:
-     - `--kiosk`
-     - `--no-first-run`
-     - `--no-default-browser-check`
-     - `--disable-session-crashed-bubble`
-     - `--autoplay-policy=no-user-gesture-required`
-   - **YouTube:** เปิด `https://www.youtube.com/tv` **พร้อมแนบ `--user-agent=...` ของ Smart TV** (เช่น SmartTV / Cobalt / Tizen UA ที่ YouTube TV รองรับ) เพื่อให้ได้ UI แบบ Leanback ควบคุมด้วยปุ่มลูกศร 100%
-   - **Netflix:** เปิด `https://www.netflix.com` โดย **ไม่ปลอมเป็น Smart TV UA** (ใช้ Default Chrome Linux UA เพื่อให้เล่นผ่าน HTML5 + Widevine DRM ได้ปกติไม่ติด Error)
+   - Chrome Flags พื้นฐานที่ใช้ร่วมกัน: `--kiosk`, `--no-first-run`, `--no-default-browser-check`, `--disable-session-crashed-bubble`, `--autoplay-policy=no-user-gesture-required`
+   - **YouTube:** เปิด `https://www.youtube.com/tv` **พร้อมแนบ `--user-agent=...` ของ Smart TV** เพื่อให้ได้ UI แบบ Leanback ควบคุมด้วยปุ่มลูกศรและรีโมทมือถือได้ 100%
+   - **Netflix:** เปิด `https://www.netflix.com` โดย **ไม่ปลอมเป็น Smart TV UA** เพื่อให้ Widevine DRM ทำงานได้ปกติ
 4. **Graceful Kill & External Exit Detection (`FR-2.5`):**
-   - เวลาสั่งปิดแอปสตรีมมิ่ง ให้ส่งสัญญาณ `SIGTERM` (เช่นผ่าน `libc::kill(pid, libc::SIGTERM)`) เพื่อให้ Chrome บันทึก Session/Cookies ลงดิสก์อย่างปลอดภัย (อาจมี timeout สั้นๆ ก่อน `SIGKILL` หากโปรเซสค้างไม่ยอมปิด)
-   - ต้องมี Background Watcher (Thread หรือ Async Task) คอย `wait()` โปรเซสลูก เพื่อตรวจจับกรณีที่ผู้ใช้ปิด Chrome จากภายนอก (เช่น `Alt+F4`) แล้วทำการ:
-     1. เคลียร์สถานะ Active App ใน State
-     2. Emit event `app-state-changed` แจ้ง Frontend ให้ปลดล็อกปุ่ม Loading/Active
-     3. ดึงหน้าต่าง Tauri กลับมา Focus (`window.set_focus()`)
+   - เวลาสั่งปิดแอปสตรีมมิ่ง ให้ส่งสัญญาณ `SIGTERM` ก่อน (และ fallback `SIGKILL` ทั้ง Process Group หากค้างเกินเวลา)
+   - มี Background Watcher คอย `wait()` โปรเซสลูก เพื่อตรวจจับทั้งการสั่งปิดและกรณีผู้ใช้ปิดจากภายนอก (`Alt+F4`) แล้วเคลียร์สถานะ + emit `app-state-changed` + ดึงหน้าต่าง Tauri กลับมา Focus
 
 ### 3.2 Global Shortcuts & Keyboard Navigation
 1. **ห้ามดักปุ่ม `ESC` เป็น Global Shortcut เด็ดขาด (`FR-2.5`):**
-   - ทั้ง YouTube TV และ Netflix ใช้ปุ่ม `ESC` / `Backspace` สำหรับกดย้อนกลับภายในแอป
-   - ให้ลงทะเบียน Global Shortcut เฉพาะ `F12` และ `Alt+Home` เพื่อเรียกคำสั่งปิดแอปสตรีมมิ่งและกลับสู่หน้า Home
-2. **Exit Shortcut (`FR-1.5`):**
-   - ปุ่ม `Ctrl+Q` หรือปุ่ม `Q` สำหรับออกจากโปรแกรม Launcher **ควรทำงานเฉพาะเมื่อหน้าต่าง Launcher มี Focus อยู่เท่านั้น** (Local Shortcut บน Frontend) ไม่ควรตั้งปุ่ม `Q` เดี่ยวๆ เป็น Global Shortcut เพราะจะชนเวลาผู้ใช้พิมพ์ค้นหาหนังใน YouTube/Netflix
-3. **10-Foot Spatial Navigation & Focus Persistence (`FR-1.3`):**
-   - หน้า Home ต้องมีสถานะ Focus เริ่มต้นที่การ์ดแรกเสมอทันทีที่เปิดโปรแกรม
-   - จัดการ Focus State ใน Lit อย่างชัดเจน (`ArrowLeft`, `ArrowRight`, `Enter`, `Space`) โดยที่การคลิกพื้นที่ว่างหรือการขยับเมาส์ผ่านต้อง **ไม่ทำให้ Focus หลุดหาย**
-4. **Cursor Auto-Hide (`NFR-2`):**
-   - บนหน้า Launcher หากไม่มีอีเวนต์ `mousemove` / `mousedown` เกิน **3,000 ms** ให้ซ่อนเคอร์เซอร์ (`cursor: none` บน root container/body) และแสดงกลับมาทันทีที่ขยับเมาส์
+   - ลงทะเบียน Global Shortcut เฉพาะ `F12` และ `Alt+Home` เพื่อปิดแอปสตรีมมิ่งและกลับสู่หน้า Home
+2. **Local Shortcuts บนหน้า Home (`FR-1.5`, `FR-4.2`):**
+   - ปุ่ม `Q` / `Ctrl+Q` (ออกจากโหมดทีวี) และปุ่ม `R` (เปิด QR Code รีโมทมือถือ) **ต้องทำงานเฉพาะเมื่อหน้าต่าง Launcher มี Focus อยู่เท่านั้น** ห้ามผูกเป็น Global Shortcut เพราะจะชนเวลาพิมพ์ค้นหาใน YouTube/Netflix
+3. **10-Foot Spatial Navigation & Shadow DOM Safety (`FR-1.3`, `NFR-2`):**
+   - ทุก Lit Component ต้องใช้ Shared CSS Reset (`box-sizing: border-box`) ใน Shadow Root
+   - จัดการ 2D Focus Grid อย่างชัดเจน ไม่หลุด Focus เมื่อคลิกที่ว่าง และซ่อนเคอร์เซอร์อัตโนมัติหลังเมาส์นิ่งเกิน **3,000 ms**
 
-### 3.3 OS Integration & Clean Shutdown
-1. **Screen Sleep Inhibition (`FR-3.1`):**
-   - เมื่อเริ่มต้นแอป Tauri ให้ spawn โปรเซส `systemd-inhibit --what=idle:sleep --who="DSSI Smart TV" --why="Smart TV Mode Active" --mode=block sleep infinity` (หรือวิธีที่เทียบเท่าซึ่งผูกอายุไว้กับ Child Process) เก็บไว้ใน State
-2. **Audio Control via PipeWire (`FR-3.2`):**
-   - ใช้คำสั่ง `wpctl` เป็นหลัก (เช่น `wpctl get-volume @DEFAULT_AUDIO_SINK@`, `wpctl set-volume @DEFAULT_AUDIO_SINK@ <val>`, `wpctl status`, `wpctl set-default <id>`)
-   - เขียน Parser ให้ทนทานต่อการเปลี่ยนแปลงช่องว่างหรือข้อความ และจัดการ Error อย่างปลอดภัยหากเครื่องเป้าหมายไม่มีอุปกรณ์เสียงบางชนิด (สามารถทำ fallback ไปยัง `pactl` ได้ถ้าเหมาะสม)
-3. **Zero Zombie / Orphan Processes (`NFR-3`):**
-   - ดักจับทั้งคำสั่ง `quit_launcher` และ Tauri Lifecycle Hook ตอนปิดโปรแกรม (`RunEvent::Exit` / `WindowEvent::Destroyed`) เพื่อส่งสัญญาณปิดและ `wait()` เก็บกวาดทั้งโปรเซส `google-chrome-stable` และ `systemd-inhibit` ทุกครั้ง
+### 3.3 Mobile Web Remote & Dual-Context Routing (`FR-4.1` – `FR-4.4`, `NFR-5`)
+1. **Offline Self-Contained QR & Web UI (`FR-4.1`, `FR-4.2`):**
+   - **ห้ามเรียก API สร้าง QR Code จากอินเทอร์เน็ตภายนอก** ให้สร้าง SVG QR Code ในฝั่ง Rust โดยตรง (เช่น crate `qrcode`) เพื่อให้ใช้งานในวง LAN ออฟไลน์ได้ 100%
+   - หาค่า LAN IPv4 ของเครื่องอัตโนมัติ (เช่นเทคนิค `UdpSocket::bind("0.0.0.0:0")` แล้ว `connect("8.8.8.8:80")` อ่าน `local_addr().ip()` โดยไม่ต้องส่งแพ็กเก็ตออกจริง พร้อม fallback สแกน network interfaces)
+   - เสิร์ฟหน้าเว็บ Mobile Remote (`docs/prototype/remote.html` ต้นแบบ) จากหน่วยความจำของ Rust (`include_str!`) บนพอร์ต LAN (เช่น `8765` และ fallback พอร์ตว่างอัตโนมัติหากพอร์ตชน)
+2. **Token Validation (`FR-4.1`, `NFR-5`):**
+   - ทุกการเชื่อมต่อ WebSocket (`/ws?t=<token>`) ต้องตรวจ Session Token ให้ตรงกับรหัสปัจจุบันเสมอ เมื่อผู้ใช้กด `regenerate_remote_token` ต้องปิด WebSocket เดิมทั้งหมดและอัปเดต `remote-clients-changed` เป็น `0` ทันที
+3. **Dual-Context Input Routing (`FR-4.4`):**
+   - **ขณะอยู่หน้า Home Launcher (`activeApp == null`):** แปลงปุ่มทิศทาง/`OK`/`Back` เป็น Tauri Event `remote-command` ส่งให้ `tv-app.ts` ขยับ Focus หรือกดเลือกเมนูบนหน้าจอ (และปลุก/รีเซ็ตสถานะหน้าจอตามปกติ)
+   - **ขณะเปิด YouTube TV / Netflix (`activeApp != null`):**
+     - ปุ่ม `up`, `down`, `left`, `right`, `select` (`Return`), `back` (`Escape`), `play_pause` (`space`): ส่ง Synthetic Keystroke เข้าระบบปฏิบัติการไปยังหน้าต่าง Chrome ที่แอ็กทีฟอยู่ (เช่นเรียก `xdotool key ...` / `libxdo` บน Linux หรือ `osascript` / `CGEvent` บน macOS)
+     - ปุ่ม `home`: เรียก `AppLauncher::close_active_app()` โดยตรงใน Rust เพื่อปิด Chrome และดึงหน้า Launcher กลับมาด้านหน้าสุด
+   - **คำสั่งระบบ (`volume`, `mute_toggle`, `launch`):** เรียกโมดูล `audio` / `AppLauncher` ใน Rust ได้ทันทีไม่ว่าอยู่หน้าใด พร้อม broadcast สถานะล่าสุดกลับไปยังทั้งหน้าทีวี (`audio-state-changed`) และมือถือทุกเครื่องที่เชื่อมต่ออยู่
 
-### 3.4 Window & Packaging Config (`NFR-1`, `NFR-4`)
-- ใน `src-tauri/tauri.conf.json`:
-  - ตั้งค่าหน้าต่างหลักเป็น `"fullscreen": true` และ `"decorations": false`
-  - ตั้งค่า `bundle.targets` ให้ครอบคลุม `["deb", "appimage"]`
-- ตรวจสอบ `src-tauri/capabilities/default.json` ให้เปิดสิทธิ์ที่จำเป็นสำหรับ Tauri v2 (เช่น window focus permissions และ `global-shortcut:allow-...`)
+### 3.4 OS Integration & Clean Shutdown (`FR-3.1`, `FR-3.2`, `NFR-3`)
+- ดักจับทั้ง `quit_launcher`, `WindowEvent::Destroyed` และ `RunEvent::Exit` เพื่อปิดทั้งโปรเซส Chrome, `systemd-inhibit`/`caffeinate` และหยุด Local Remote Server ไม่ให้เหลือ Zombie/Orphan Process หรือพอร์ตค้าง
 
 ---
 
-## 4. Tauri IPC Contract Reference
-
-ใช้ชื่อคำสั่งและโครงสร้างข้อมูลให้ตรงตามตารางนี้ (ตรวจสอบ `camelCase` vs `snake_case` ของ arguments ใน Tauri v2 ให้ตรงกันทั้งฝั่ง `ipc.ts` และ `#[tauri::command]`):
+## 4. Tauri IPC & Event Contract Reference
 
 - `launch_app({ appId: "youtube" | "netflix" }) -> Result<(), String>`
 - `close_active_app() -> Result<(), String>`
+- `get_active_app() -> Option<String>`
 - `get_audio_status() -> Result<AudioStatus, String>`
-  - แนะนำโครงสร้าง `AudioStatus`: `{ volume: u8, muted: bool, sinks: Vec<{ id: String, name: String, isDefault: bool }> }`
-- `set_volume({ volume: u8 }) -> Result<(), String>` *(0–100)*
+- `set_volume({ volume: u8 }) -> Result<(), String>`
+- `set_mute({ muted: bool }) -> Result<(), String>`
 - `set_audio_sink({ sinkId: String }) -> Result<(), String>`
+- `get_remote_info() -> Result<RemoteServerInfo, String>`
+  - โครงสร้าง `RemoteServerInfo`: `{ url: String, qrSvg: String, ip: String, port: u16, token: String, connectedCount: usize }`
+- `regenerate_remote_token() -> Result<RemoteServerInfo, String>`
 - `quit_launcher() -> Result<(), String>`
-- **Event (`Backend -> Frontend`):** `app-state-changed` พร้อม payload `{ activeApp: "youtube" | "netflix" | null }`
+- **Events (`Backend -> Frontend`):**
+  - `app-state-changed`: `{ activeApp: "youtube" | "netflix" | null }`
+  - `remote-clients-changed`: `{ connectedCount: usize }`
+  - `remote-command`: `{ action: "up" | "down" | "left" | "right" | "select" | "back" }`
+  - `audio-state-changed`: `AudioStatus`
 
 ---
 
 ## 5. Verification Checklist สำหรับ Agent ก่อนส่งมอบงาน
 
-ทุกครั้งที่เพิ่มหรือแก้ไขโค้ด ให้ตรวจสอบรายการต่อไปนี้:
-1. **Frontend Typecheck & Build:** รัน `npm run build` (รวม `tsc --noEmit`) ผ่านโดยไม่มี Error
-2. **Rust Check & Clippy:** รัน `cargo check` และ `cargo clippy` ใน `src-tauri/` ผ่านโดยไม่มี Error หรือ Warning สำคัญ
-3. **Lifecycle Safety Review:** ตรวจสอบโค้ดทุกจุดที่ `Command::new(...).spawn()` ว่ามีการเก็บ `Child` handle, มีการ `wait()` เพื่อกัน Zombie Process และถูกสั่งปิดใน Cleanup path ตอนออกจากแอปครบถ้วน
-4. **Shortcut Safety Review:** ยืนยันว่าไม่มีการผูกปุ่ม `ESC` หรือปุ่มตัวอักษรเดี่ยวๆ เป็น Global Shortcut ที่ไปรบกวนการใช้งานขณะเปิด Chrome
+1. **Frontend Typecheck & Build:** รัน `npm run build` (`tsc --noEmit && vite build`) ผ่านโดยไม่มี Error
+2. **Rust Check, Clippy & Tests:** รัน `cargo clippy --all-targets -- -D warnings` และ `cargo test` ใน `src-tauri/` ผ่านทั้งหมด
+3. **Lifecycle & Remote Server Safety Review:** ตรวจสอบว่าทั้ง Chrome, Inhibitor และ Embedded Remote Server ปิดตัวอย่างสะอาด ไม่ค้างพอร์ตหรือโปรเซสลูก
+4. **Shortcut & Token Security Review:** ยืนยันว่าไม่ดัก `ESC` หรือตัวอักษรเดี่ยวเป็น Global Shortcut และ WebSocket ของรีโมทมีการตรวจเช็ค Session Token เสมอ
