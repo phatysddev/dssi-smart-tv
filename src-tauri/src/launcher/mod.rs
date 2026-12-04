@@ -2,6 +2,7 @@ pub mod chrome;
 pub mod lock;
 pub mod music_service;
 pub mod netflix_nav;
+pub mod spawner;
 pub mod window;
 
 use crate::config::{
@@ -19,8 +20,6 @@ use netflix_nav::{
     remove_stale_devtools_port_file, start_netflix_cdp_session, NetflixNavSession,
 };
 use serde::Serialize;
-#[cfg(unix)]
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -166,28 +165,7 @@ impl AppLauncher {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
 
-        #[cfg(unix)]
-        {
-            // Place Chrome in its own process group so fallback SIGKILL can clean up all helpers.
-            cmd.process_group(0);
-        }
-
-        #[cfg(target_os = "linux")]
-        {
-            let parent_pid = unsafe { libc::getpid() };
-            // Ask the Linux kernel to send SIGTERM if the launcher parent dies unexpectedly.
-            unsafe {
-                cmd.pre_exec(move || {
-                    let _ = libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-                    if libc::getppid() != parent_pid {
-                        libc::_exit(1);
-                    }
-                    Ok(())
-                });
-            }
-        }
-
-        let mut child = match cmd.spawn() {
+        let mut child = match spawner::spawn_managed_child(cmd) {
             Ok(child) => child,
             Err(err) => {
                 eprintln!("[launcher] Failed to spawn Chrome: {err}");

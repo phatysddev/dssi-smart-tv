@@ -1,7 +1,6 @@
 use crate::config::{INHIBITOR_POLL_INTERVAL, INHIBITOR_SIGTERM_TIMEOUT};
 use crate::launcher::chrome::sanitize_child_env;
-#[cfg(unix)]
-use std::os::unix::process::CommandExt;
+use crate::launcher::spawner::spawn_managed_child;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::thread;
@@ -41,28 +40,7 @@ impl InhibitorGuard {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
 
-        #[cfg(unix)]
-        {
-            // Isolate the inhibitor and any helper child in a dedicated process group
-            // so terminating `-pgid` kills the whole group cleanly without leaving orphans.
-            cmd.process_group(0);
-        }
-
-        #[cfg(target_os = "linux")]
-        {
-            let parent_pid = unsafe { libc::getpid() };
-            unsafe {
-                cmd.pre_exec(move || {
-                    let _ = libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-                    if libc::getppid() != parent_pid {
-                        libc::_exit(1);
-                    }
-                    Ok(())
-                });
-            }
-        }
-
-        let child = match cmd.spawn() {
+        let child = match spawn_managed_child(cmd) {
             Ok(c) => Some(c),
             Err(err) => {
                 eprintln!(

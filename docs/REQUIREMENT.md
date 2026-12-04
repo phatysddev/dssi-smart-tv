@@ -68,7 +68,7 @@
 - **FR-2.4 Launch DSSI Music (LAN Kiosk Jukebox + Smart Service Discovery):**
   - เชื่อมต่อหรือสตาร์ทบริการ **DSSI Music Jukebox** (FastAPI + `mpv`) อัตโนมัติผ่าน `music_service.rs`:
     - หากกำหนด `DSSI_MUSIC_URL` (ต้องผ่านการตรวจสอบว่าขึ้นต้นด้วย `http://` หรือ `https://` เท่านั้น ป้องกัน scheme injection): เปิด `<DSSI_MUSIC_URL>/tv` โดยตรงโดยไม่ spawn backend ภายในเครื่อง
-    - โหมดท้องถิ่น (Local LAN): ตรวจสอบสุขภาพ `http://127.0.0.1:<DSSI_MUSIC_PORT>/api/health` ก่อน หากมีบริการรันอยู่แล้ว (เช่น `jukebox.service`) ให้ใช้งานทันทีโดยไม่ spawn ซ้ำ แต่หากยังไม่รันและ `DSSI_MUSIC_AUTO_START=true` ให้ Rust spawn `.venv/bin/uvicorn` จาก `DSSI_MUSIC_DIR/backend` (พร้อม `sanitize_child_env`, `process_group(0)` และ `PR_SET_PDEATHSIG` บน Linux) รอจน health-check ผ่านแล้วเปิด `google-chrome-stable` โหมด `--kiosk` ไปยัง `http://<LAN_IP>:<DSSI_MUSIC_PORT>/tv` (ใช้ LAN IPv4 จาก `detect_local_ipv4()` ห้ามใช้ `127.0.0.1` เพื่อให้ QR Code ขอเพลงบนจอทีวีสแกนจากมือถือได้จริง) โดย**ไม่ปลอม UA** และ**ไม่เปิด `--remote-debugging-port`**
+    - โหมดท้องถิ่น (Local LAN): ตรวจสอบสุขภาพ `http://127.0.0.1:<DSSI_MUSIC_PORT>/api/health` ก่อน หากมีบริการรันอยู่แล้ว (เช่น `jukebox.service`) ให้ใช้งานทันทีโดยไม่ spawn ซ้ำ แต่หากยังไม่รันและ `DSSI_MUSIC_AUTO_START=true` ให้ Rust spawn `.venv/bin/uvicorn` จาก `DSSI_MUSIC_DIR/backend` ผ่าน dedicated process-lifetime OS spawner thread (พร้อม `sanitize_child_env`, `process_group(0)` และ `PR_SET_PDEATHSIG` บน Linux เพื่อไม่ให้ worker thread ชั่วคราวที่จบงานส่ง `SIGTERM` ฆ่าโปรเซสก่อนเวลา) รอจน health-check ผ่านแล้วเปิด `google-chrome-stable` โหมด `--kiosk` ไปยัง `http://<LAN_IP>:<DSSI_MUSIC_PORT>/tv` (ใช้ LAN IPv4 จาก `detect_local_ipv4()` ห้ามใช้ `127.0.0.1` เพื่อให้ QR Code ขอเพลงบนจอทีวีสแกนจากมือถือได้จริง) โดย**ไม่ปลอม UA** และ**ไม่เปิด `--remote-debugging-port`**
     - **Audio Clash Prevention:** เมื่อปิดหน้าจอ DSSI Music หรือสลับไปยัง YouTube/Netflix ระบบต้องสั่งพัก `mpv` ผ่าน Unix IPC socket (`/tmp/mpv-jukebox.sock`) และหยุดโปรเซส `uvicorn` ที่ Launcher เป็นผู้ spawn ไว้ทันที เพื่อป้องกันเสียงเพลงตีกันกับแอปสตรีมมิ่ง
 - **FR-2.5 Isolated TV Browser Profile:**
   - บังคับระบุ `--user-data-dir=~/.local/share/smarttv-launcher/chrome-profile` แยกออกจากโปรไฟล์ Chrome หลักของผู้ใช้บนเครื่อง:
@@ -80,6 +80,7 @@
     - `--no-default-browser-check`
     - `--disable-session-crashed-bubble`
     - `--autoplay-policy=no-user-gesture-required`
+    - `--password-store=basic` *(เฉพาะ Linux เพื่อป้องกันหน้าต่าง GNOME Keyring / `gcr-prompter` ถามรหัสผ่านทับหน้าจอ Kiosk บนบัญชี Auto-Login หรือไม่มีรหัสผ่าน โดยยังคงสิทธิ์โฟลเดอร์โปรไฟล์ `0700`)*
 - **FR-2.6 Return to Home (Kill Active App):**
   - ลงทะเบียน Global Shortcut ได้แก่ `F12` และ `Alt+Home`
   - **ข้อห้ามสำคัญ:** **ห้ามใช้ปุ่ม `ESC`** เป็น Global Shortcut เด็ดขาด เนื่องจากชนกับปุ่มย้อนกลับภายในเว็บแอป YouTube TV และ Netflix
@@ -123,7 +124,7 @@
 
 - **NFR-1 Window Mode:** หน้าต่างแอปเปิดขึ้นมาในโหมดเต็มจอไร้ขอบ (`"fullscreen": true`, `"decorations": false`) ทันทีตั้งแต่เริ่มต้น โดยไม่มี Title Bar หรือกรอบหน้าต่างของ Ubuntu โผล่มาบัง
 - **NFR-2 Cursor Auto-Hide:** ซ่อนเคอร์เซอร์ลูกศรเมาส์อัตโนมัติบนหน้า Launcher หากไม่มีการขยับเมาส์ต่อเนื่องเกิน **3 วินาที** เพื่อมอบประสบการณ์เสมือนทีวีจริง และแสดงเคอร์เซอร์กลับมาทันทีเมื่อขยับเมาส์
-- **NFR-3 Clean Shutdown:** หากผู้ใช้ปิดแอป Tauri ในขณะที่โปรเซสลูก (`google-chrome-stable`, `uvicorn`/`mpv` ของ DSSI Music ที่ Launcher เป็นผู้ spawn, `systemd-inhibit`) หรือ Local Remote Server ยังทำงานอยู่ ฝั่ง Rust ต้องปิดเซิร์ฟเวอร์และตามเก็บกวาด (Cleanup / Terminate) โปรเซสลูกทั้งหมดอย่างหมดจด ไม่ปล่อยให้ค้างเป็น Orphan หรือ Zombie Process
+- **NFR-3 Clean Shutdown:** หากผู้ใช้ปิดแอป Tauri ในขณะที่โปรเซสลูก (`google-chrome-stable`, `uvicorn`/`mpv` ของ DSSI Music ที่ Launcher เป็นผู้ spawn, `systemd-inhibit`) หรือ Local Remote Server ยังทำงานอยู่ ฝั่ง Rust ต้องปิดเซิร์ฟเวอร์และตามเก็บกวาด (Cleanup / Terminate) โปรเซสลูกทั้งหมดอย่างหมดจด ไม่ปล่อยให้ค้างเป็น Orphan หรือ Zombie Process (ทั้งนี้ การ spawn โปรเซสลูกบน Linux ที่ใช้ `PR_SET_PDEATHSIG` ต้องผ่าน dedicated process-lifetime OS spawner thread เพื่อให้ผูก `PDEATHSIG` กับเธรดที่มีอายุเท่าโปรเซสหลัก แทนเธรด async/blocking ชั่วคราว)
 - **NFR-4 Packaging:** โปรเจกต์สามารถสั่ง `cargo tauri build` เพื่อสร้างไฟล์ติดตั้ง `.deb` และ `AppImage` บน Ubuntu (และ `.dmg` บน macOS Apple Silicon) ได้ทันที
 - **NFR-5 Remote Latency & LAN Security:** การส่งคำสั่งปุ่มกดจากเว็บรีโมทผ่าน WebSocket ต้องตอบสนองรวดเร็วในระดับ Real-time (`< 50 ms` บนวง Wi-Fi ปกติ), มีระบบ Auto-reconnect เมื่อจอมือถือดับแล้วเปิดใหม่ และตรวจสอบ Session Token ทุกครั้งก่อนรับคำสั่ง WebSocket
 

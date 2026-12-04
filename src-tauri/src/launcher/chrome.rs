@@ -16,6 +16,8 @@ const PROFILE_DIR_NAME: &str = "chrome-profile";
 
 /// Builds the isolated Chrome command-line arguments for a given streaming app and target URL.
 ///
+/// - On Linux, appends `--password-store=basic` to prevent `gnome-keyring-daemon` / `gcr-prompter`
+///   password prompts over auto-login/passwordless kiosk sessions (profile dir stays `0700`).
 /// - `StreamingApp::Youtube`: attaches Smart TV Leanback User-Agent, no CDP.
 /// - `StreamingApp::Netflix`: preserves standard Chrome UA for Widevine DRM; attaches loopback-only
 ///   `--remote-debugging-port=0` when `enable_netflix_spatial_nav` is `true`.
@@ -34,6 +36,13 @@ pub fn build_chrome_args(
         "--disable-session-crashed-bubble".to_string(),
         "--autoplay-policy=no-user-gesture-required".to_string(),
     ];
+
+    #[cfg(target_os = "linux")]
+    {
+        // Prevent gnome-keyring-daemon / gcr-prompter password prompts on Ubuntu
+        // auto-login / passwordless kiosk users (profile dir remains locked to 0700).
+        args.push("--password-store=basic".to_string());
+    }
 
     match app {
         StreamingApp::Youtube => {
@@ -254,6 +263,32 @@ mod tests {
         assert!(!args.iter().any(|a| a.starts_with("--remote-debugging-port=")));
         assert!(!args.iter().any(|a| a.starts_with("--remote-allow-origins")));
         assert_eq!(args.last().map(String::as_str), Some(lan_url));
+    }
+
+    #[test]
+    fn linux_args_include_basic_password_store_for_all_apps() {
+        let dir = PathBuf::from("/home/test/.local/share/smarttv-launcher/chrome-profile");
+        let cases = [
+            (StreamingApp::Youtube, "https://www.youtube.com/tv", true),
+            (StreamingApp::Netflix, "https://www.netflix.com", true),
+            (StreamingApp::Netflix, "https://www.netflix.com", false),
+            (StreamingApp::Music, "http://192.168.1.42:27420/tv", true),
+        ];
+
+        for (app, url, enable_nav) in cases {
+            let args = build_chrome_args(app, url, &dir, enable_nav);
+            let has_basic_store = args.contains(&"--password-store=basic".to_string());
+            #[cfg(target_os = "linux")]
+            assert!(
+                has_basic_store,
+                "expected --password-store=basic for {app:?} on Linux"
+            );
+            #[cfg(not(target_os = "linux"))]
+            assert!(
+                !has_basic_store,
+                "did not expect --password-store=basic for {app:?} off Linux"
+            );
+        }
     }
 
     #[test]

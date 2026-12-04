@@ -6,13 +6,12 @@ use crate::config::{
 };
 use crate::error::{AppError, AppResult};
 use crate::launcher::chrome::sanitize_child_env;
+use crate::launcher::spawner::spawn_managed_child;
 use crate::remote::server::detect_local_ipv4;
 use std::env;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-#[cfg(unix)]
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -163,27 +162,7 @@ impl MusicServiceManager {
             }
         }
 
-        #[cfg(unix)]
-        {
-            // Place uvicorn (and its mpv child) in its own process group for deterministic cleanup.
-            cmd.process_group(0);
-        }
-
-        #[cfg(target_os = "linux")]
-        {
-            let parent_pid = unsafe { libc::getpid() };
-            unsafe {
-                cmd.pre_exec(move || {
-                    let _ = libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-                    if libc::getppid() != parent_pid {
-                        libc::_exit(1);
-                    }
-                    Ok(())
-                });
-            }
-        }
-
-        let mut child = cmd.spawn().map_err(|err| {
+        let mut child = spawn_managed_child(cmd).map_err(|err| {
             eprintln!("[music] Failed to spawn DSSI Music backend: {err}");
             AppError::Process(
                 "ไม่สามารถเริ่มต้นบริการ DSSI Music ได้ กรุณาตรวจสอบการติดตั้ง Python และ mpv"
@@ -553,9 +532,8 @@ mod tests {
         cmd.arg("30")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .process_group(0);
-        let mut child = cmd.spawn().unwrap();
+            .stderr(Stdio::null());
+        let mut child = spawn_managed_child(cmd).unwrap();
         stop_child_gracefully(&mut child);
         assert!(matches!(child.try_wait(), Ok(Some(_))));
     }

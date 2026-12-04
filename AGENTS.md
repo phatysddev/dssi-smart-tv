@@ -79,6 +79,7 @@ dssi-smart-tv/
         │   ├── lock.rs             # `SingletonLock` validation & stale lock cleanup
         │   ├── music_service.rs    # DSSI Music Jukebox discovery, auto-start (`uvicorn`), `mpv` IPC pause/toggle & cleanup
         │   ├── netflix_nav.rs      # Loopback-only (`127.0.0.1`) CDP injector สำหรับ `https://*.netflix.com/*`
+        │   ├── spawner.rs          # Centralized process spawner (dedicated process-lifetime OS thread สำหรับ Linux `PR_SET_PDEATHSIG`)
         │   ├── window.rs           # Cross-platform fullscreen focus restoration
         │   └── assets/
         │       └── netflix_spatial_nav.js # สคริปต์ 2D Spatial Navigation, Modal Trap & Skip/Next สำหรับ Netflix
@@ -116,11 +117,14 @@ dssi-smart-tv/
 1. **Single Active App Guarantee (`FR-2.1`):** เก็บสถานะโปรเซส Chrome ไว้ใน `AppLauncher` พร้อม `op_lock` ป้องกัน Race Condition และปิดโปรเซสเก่าให้จบก่อนเปิดแอปใหม่เสมอ
 2. **Isolated Chrome Profile (`0700`) (`FR-2.4`):**
    - บังคับส่ง `--user-data-dir=<HOME>/.local/share/smarttv-launcher/chrome-profile` (หรือ `DSSI_CHROME_PROFILE_DIR`) พร้อมตั้งสิทธิ์ Unix `0o700` และตรวจสอบล้าง `SingletonLock` ที่ตายแล้วก่อนเปิดเสมอ
+   - บน Linux (`#[cfg(target_os = "linux")]`) ให้แนบ `--password-store=basic` ใน `build_chrome_args` เสมอ เพื่อป้องกัน `gnome-keyring-daemon` / `gcr-prompter` เด้งถามรหัสผ่านทับหน้าจอ Kiosk บนบัญชี auto-login หรือไม่มีรหัสผ่าน
 3. **App-Specific URLs, Flags & User-Agent (`FR-2.2`, `FR-2.3`, `FR-2.4`, `FR-2.5`):**
    - **YouTube:** เปิด `https://www.youtube.com/tv` พร้อม Smart TV User-Agent
    - **Netflix:** เปิด `https://www.netflix.com` โดย **ไม่ปลอม UA** เพื่อรักษา Widevine DRM และเมื่อ `DSSI_NETFLIX_SPATIAL_NAV=true` ให้เปิด `--remote-debugging-port=0` (เฉพาะ Loopback `127.0.0.1` ผ่าน `DevToolsActivePort` ในโปรไฟล์ `0700` ห้ามเปิด `--remote-allow-origins`) เพื่อฉีด Spatial Navigation เฉพาะ `https://*.netflix.com/*` เท่านั้น
-   - **DSSI Music (`music`):** เปิด `http://<LAN_IP>:<DSSI_MUSIC_PORT>/tv` (จาก `detect_local_ipv4()` ห้ามใช้ `127.0.0.1` เพื่อให้ QR Code บนจอทีวีสแกนจากมือถือได้จริง) หรือ `<DSSI_MUSIC_URL>/tv` (ต้องผ่านการ validate เฉพาะ `http://` / `https://` ป้องกัน scheme injection) โดย **ไม่ปลอม UA** และ **ไม่เปิด `--remote-debugging-port`**; ตรวจสุขภาพ `127.0.0.1:<PORT>/api/health` ก่อนและ auto-start `.venv/bin/uvicorn` เมื่อ `DSSI_MUSIC_AUTO_START=true` (พร้อม `sanitize_child_env`, `process_group(0)` และ `PR_SET_PDEATHSIG`) พร้อมสั่งพัก `mpv` / ปิด `uvicorn` ที่ spawn เองทันทีเมื่อออกจากแอปเพื่อกันเสียงตีกัน
-4. **Graceful Kill & External Exit Detection (`FR-2.6`):** ส่ง `SIGTERM` ก่อน (fallback `SIGKILL` ทั้ง Process Group) พร้อม Background Watcher คอย `wait()` ตรวจจับการปิดจากภายนอก (และพัก/ปิด DSSI Music หากปิดจากภายนอก)
+   - **DSSI Music (`music`):** เปิด `http://<LAN_IP>:<DSSI_MUSIC_PORT>/tv` (จาก `detect_local_ipv4()` ห้ามใช้ `127.0.0.1` เพื่อให้ QR Code บนจอทีวีสแกนจากมือถือได้จริง) หรือ `<DSSI_MUSIC_URL>/tv` (ต้องผ่านการ validate เฉพาะ `http://` / `https://` ป้องกัน scheme injection) โดย **ไม่ปลอม UA** และ **ไม่เปิด `--remote-debugging-port`**; ตรวจสุขภาพ `127.0.0.1:<PORT>/api/health` ก่อนและ auto-start `.venv/bin/uvicorn` เมื่อ `DSSI_MUSIC_AUTO_START=true` (พร้อม `sanitize_child_env`, `process_group(0)` และ `PR_SET_PDEATHSIG` ผ่าน `launcher::spawner::spawn_managed_child`) พร้อมสั่งพัก `mpv` / ปิด `uvicorn` ที่ spawn เองทันทีเมื่อออกจากแอปเพื่อกันเสียงตีกัน
+4. **Linux `PR_SET_PDEATHSIG` Thread-Lifetime Safety (`NFR-3`):**
+   - โปรเซสลูกบน Linux ที่ตั้งค่า `PR_SET_PDEATHSIG` (`Chrome`, `uvicorn`, `systemd-inhibit`) **ต้อง** spawn ผ่าน `launcher::spawner::spawn_managed_child` (ซึ่งรันบน Dedicated Process-Lifetime OS Thread `dssi-proc-spawner`) เท่านั้น ห้ามเรียก `cmd.spawn()` พร้อม `PR_SET_PDEATHSIG` จาก Tokio `spawn_blocking` หรือ worker thread ชั่วคราวโดยตรง เพราะ Kernel จะผูก `PDEATHSIG` กับ `TID` ของเธรดผู้เรียกและส่ง `SIGTERM` ฆ่าโปรเซสลูกทันทีเมื่อเธรดนั้นหมดอายุ
+5. **Graceful Kill & External Exit Detection (`FR-2.6`):** ส่ง `SIGTERM` ก่อน (fallback `SIGKILL` ทั้ง Process Group) พร้อม Background Watcher คอย `wait()` ตรวจจับการปิดจากภายนอก (และพัก/ปิด DSSI Music หากปิดจากภายนอก)
 
 ### 3.3 Global Shortcuts & Keyboard Navigation
 1. **ห้ามดักปุ่ม `ESC` เป็น Global Shortcut เด็ดขาด (`FR-2.5`):** ลงทะเบียน Global Shortcut เฉพาะ `F12` และ `Alt+Home` เท่านั้น
