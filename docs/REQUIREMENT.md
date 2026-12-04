@@ -59,8 +59,12 @@
 - **FR-2.2 Launch YouTube (Leanback TV Mode):**
   - สั่งรัน `google-chrome-stable` เปิด URL `https://www.youtube.com/tv`
   - แนบ `--user-agent` เป็น Smart TV User-Agent เพื่อให้ YouTube แสดงผลโหมด Leanback TV ที่ควบคุมด้วยปุ่มลูกศรและรีโมทได้ 100%
-- **FR-2.3 Launch Netflix:**
-  - สั่งรัน `google-chrome-stable` เปิด URL `https://www.netflix.com` (ใช้ User-Agent มาตรฐานของ Chrome เพื่อให้รองรับ Widevine DRM เต็มรูปแบบ)
+- **FR-2.3 Launch Netflix (Hybrid 10-Foot Spatial Navigation + Widevine DRM):**
+  - สั่งรัน `google-chrome-stable` เปิด URL `https://www.netflix.com` (ใช้ User-Agent มาตรฐานของ Chrome โดย**ห้ามปลอม UA** เพื่อให้รองรับ Widevine DRM เต็มรูปแบบ)
+  - เมื่อเปิดใช้งาน `DSSI_NETFLIX_SPATIAL_NAV=true` (ค่าเริ่มต้น) ระบบจะแนบ `--remote-debugging-port=0` (ผูกเฉพาะ Loopback `127.0.0.1` พอร์ตชั่วคราวผ่านไฟล์ `DevToolsActivePort` ในโปรไฟล์สิทธิ์ `0700` ไม่เปิดพอร์ตออก LAN และไม่เปิด `--remote-allow-origins`) เพื่อฉีดสคริปต์ **10-Foot Spatial Navigation Engine** เฉพาะโดเมน `https://*.netflix.com/*` ผ่าน `Page.addScriptToEvaluateOnNewDocument` และ `Runtime.evaluate`:
+    - รองรับ 2D Nearest-Neighbor Spatial Navigation บนหน้าเลือกโปรไฟล์ หน้าเลือกปกหนัง พร้อมกรอบ Focus สีขาวขอบมน Minimal เลื่อนหน้าจอ (`scrollIntoView`) และกดลูกศรเลื่อนแถว Carousel (`.handleNext` / `.handlePrev`) อัตโนมัติเมื่อสุดขอบจอ
+    - รองรับ Input Field Safety (ไม่แย่งปุ่มลูกศรขณะพิมพ์ใน `<input>` / `<textarea>`) และ Modal Focus Trap (จำกัดกรอบ Focus ใน `.previewModal--wrapper` / `[role="dialog"]` พร้อมโฟกัสปุ่ม **"เล่น"** ทันที)
+    - บนหน้าเล่นวิดีโอ (`/watch/*`) ซ่อนกรอบ Focus อัตโนมัติ และให้กด `OK` (`Enter`) กดปุ่มชั่วคราว **Skip Intro / Skip Recap / Next Episode** (`[data-uia*="skip"]`, `[data-uia*="next-episode"]`) ได้ทันที รวมถึงซ่อนกรอบ Focus อัตโนมัติเมื่อขยับเมาส์จริงในโหมดเคอร์เซอร์
 - **FR-2.4 Isolated TV Browser Profile:**
   - บังคับระบุ `--user-data-dir=~/.local/share/smarttv-launcher/chrome-profile` แยกออกจากโปรไฟล์ Chrome หลักของผู้ใช้บนเครื่อง:
     1. เพื่อจดจำสถานะการ Login ของ YouTube และ Netflix แยกเป็นสัดส่วนสำหรับโหมดทีวี
@@ -94,14 +98,17 @@
 - **FR-4.3 Mobile Web Remote UI (หน้าเว็บไซต์รีโมทบนมือถือ):**
   - หน้าเว็บที่เปิดบนเบราว์เซอร์มือถือ (iOS Safari / Android Chrome) ต้องเป็นธีมมืด (OLED Dark UI) เต็มจอ `100dvh` กดใช้งานมือเดียวได้สะดวก ป้องกันการแตะรัวแล้วหน้าจอซูม (`touch-action: manipulation`) และสั่นตอบสนองเบาๆ (`navigator.vibrate`) เมื่อกดปุ่ม:
     1. **Connection & Now-Playing Header:** แสดงสถานะการเชื่อมต่อกับทีวี และสถานะปัจจุบัน (`หน้าหลัก`, `กำลังเล่น YouTube`, หรือ `กำลังเล่น Netflix`)
-    2. **D-Pad & OK Button:** ปุ่มทิศทาง `ขึ้น`, `ลง`, `ซ้าย`, `ขวา` และปุ่ม `OK` ตรงกลางขนาดใหญ่ (พร้อมรองรับโหมด Touchpad ปัดนิ้วเลือกทิศทางได้)
+    2. **Hybrid D-Pad / Precision Trackpad Cursor Surface:**
+       - ปุ่ม Pill ขนาดกะทัดรัดบนมุมแผ่นสัมผัสสำหรับสลับระหว่างโหมด **`ทิศทาง`** (ปัดหรือแตะขอบ `ขึ้น/ลง/ซ้าย/ขวา` และแตะกลาง `OK`) และโหมด **`เคอร์เซอร์`** (แสดงเด่นขึ้นเมื่อเปิดแอปสตรีมมิ่ง)
+       - ในโหมด **`เคอร์เซอร์`**: ลาก 1 นิ้วขยับลูกศรเมาส์จริงแบบ Relative พร้อม Pointer Acceleration นุ่มนวล 60fps (`requestAnimationFrame`), แตะ 1 นิ้วส่งคลิกซ้าย (`Left Click`), ลาก 2 นิ้วขึ้น/ลงหมุนลูกกลิ้งเลื่อนหน้า (`Scroll Wheel`)
     3. **Navigation & Media Row:** ปุ่ม `ย้อนกลับ (Back)`, `หน้าหลัก (Home)` และ `เล่น/หยุด (Play/Pause)`
     4. **Volume & Mute Controls:** ปุ่มลดเสียง `Vol -`, เพิ่มเสียง `Vol +` และปุ่ม `Mute` ที่ซิงก์ตัวเลข `%` เสียงจริงกับทีวีแบบสองทาง (Bidirectional Sync)
     5. **Quick Launchers:** ปุ่มลัดสั่งเปิด `YouTube` และ `Netflix` จากหน้าจอมือถือได้โดยตรง
 - **FR-4.4 Dual-Context Command Routing (ควบคุมได้ทั้งหน้า Home และขณะดู YouTube/Netflix):**
   - **เมื่ออยู่บนหน้า Home Launcher (`activeApp == null`):** ส่งคำสั่งจากมือถือผ่าน Tauri Event ไปควบคุมการเลื่อน Focus การ์ดแอป การเปิด/ปิดแผ่นเมนู และการกดตกลงบน Lit UI โดยตรง
   - **เมื่อกำลังดูแอปสตรีมมิ่ง (`activeApp != null`):**
-    - ปุ่ม `Up`, `Down`, `Left`, `Right`, `OK` (`Enter`), `Back` (`Escape`), `Play/Pause` (`Space`): ฝั่ง Rust จำลองการกดปุ่มคีย์บอร์ดระดับ OS (Synthetic Keystroke ผ่าน `libxdo` / OS Input API) ส่งเข้าหน้าต่าง Chrome Kiosk เพื่อให้เลื่อนเลือกหนังและควบคุมการเล่นใน YouTube TV / Netflix ได้ทันที
+    - ปุ่ม `Up`, `Down`, `Left`, `Right`, `OK` (`Enter`), `Back` (`Escape`), `Play/Pause` (`Space`): ฝั่ง Rust จำลองการกดปุ่มคีย์บอร์ดระดับ OS (Synthetic Keystroke ผ่าน `libxdo` แบบ Cached Handle บน Linux / `osascript` บน macOS) ส่งเข้าหน้าต่าง Chrome Kiosk เพื่อให้เลื่อนเลือกหนังและควบคุมการเล่นใน YouTube TV / Netflix ได้ทันที
+    - คำสั่งโหมด **`เคอร์เซอร์`** (`mouse_move`, `mouse_click`, `mouse_scroll`): จำลองการขยับเมาส์ คลิก และ Scroll ระดับ OS อย่างปลอดภัย (บน Linux ผ่าน Cached `libxdo` + fallback `xdotool`; บน macOS Apple Silicon ผ่าน CoreGraphics FFI `CGEventCreateMouseEvent` / `CGEventCreateScrollWheelEvent`) พร้อม Clamp ค่าขอบเขตและแยก Bucket ของ Rate Limiter สำหรับ Pointer Stream (≤ 90 events/sec) ออกจากคำสั่งกดปุ่มทั่วไป (≤ 20 commands/sec)
     - ปุ่ม **`Home`:** เรียก `close_active_app()` เพื่อปิด Chrome (`SIGTERM`) และสลับกลับมาหน้าหลักของทีวีทันที
   - **คำสั่งระดับระบบ (ทำงานได้ทุกเวลา):** ปุ่ม `Vol +`, `Vol -`, `Mute` ปรับเสียงระบบจริงทันที และปุ่มลัด `YouTube` / `Netflix` สั่งเปิดหรือสลับแอปสตรีมมิ่งได้จากทุกหน้า
 
@@ -151,5 +158,8 @@
     - `{ "type": "nav", "key": "up" | "down" | "left" | "right" | "select" | "back" | "home" | "play_pause" }`
     - `{ "type": "volume", "delta": -5 | 5 }` หรือ `{ "type": "mute_toggle" }`
     - `{ "type": "launch", "appId": "youtube" | "netflix" }`
+    - `{ "type": "mouse_move", "dx": -250..250, "dy": -250..250 }` *(บังคับ Clamp ฝั่งเซิร์ฟเวอร์)*
+    - `{ "type": "mouse_click", "button": "left" | "right" }`
+    - `{ "type": "mouse_scroll", "dy": -15..15 }` *(บวก = เลื่อนลง, ลบ = เลื่อนขึ้น; บังคับ Clamp ฝั่งเซิร์ฟเวอร์)*
   - **TV → Phone (Server Broadcast State):**
     - `{ "type": "state", "activeApp": "youtube" | "netflix" | null, "volume": 70, "muted": false, "connectedCount": 1 }`

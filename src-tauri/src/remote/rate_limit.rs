@@ -1,6 +1,7 @@
 use crate::config::{
     WS_AUTH_MAX_FAILURES, WS_AUTH_TRACKED_IP_CAP, WS_AUTH_WINDOW, WS_CLIENT_COMMAND_WINDOW,
-    WS_CLIENT_MAX_COMMANDS_PER_WINDOW,
+    WS_CLIENT_MAX_COMMANDS_PER_WINDOW, WS_CLIENT_MAX_POINTER_EVENTS_PER_WINDOW,
+    WS_CLIENT_POINTER_WINDOW,
 };
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
@@ -117,6 +118,65 @@ impl CommandRateLimiter {
     }
 }
 
+/// Distinguishes discrete key/volume/click commands from high-frequency pointer streams.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandCategory {
+    Discrete,
+    Pointer,
+}
+
+/// Independent per-client rate limiter buckets so 60Hz trackpad drags never starve or
+/// get blocked by the discrete key-press throttle (and vice versa), while still capping floods.
+pub struct ClientRateLimiters {
+    discrete: CommandRateLimiter,
+    pointer: CommandRateLimiter,
+}
+
+impl Default for ClientRateLimiters {
+    fn default() -> Self {
+        Self {
+            discrete: CommandRateLimiter::new(
+                WS_CLIENT_MAX_COMMANDS_PER_WINDOW,
+                WS_CLIENT_COMMAND_WINDOW,
+            ),
+            pointer: CommandRateLimiter::new(
+                WS_CLIENT_MAX_POINTER_EVENTS_PER_WINDOW,
+                WS_CLIENT_POINTER_WINDOW,
+            ),
+        }
+    }
+}
+
+impl ClientRateLimiters {
+    #[cfg(test)]
+    pub fn new(
+        discrete_max: usize,
+        discrete_window: Duration,
+        pointer_max: usize,
+        pointer_window: Duration,
+    ) -> Self {
+        Self {
+            discrete: CommandRateLimiter::new(discrete_max, discrete_window),
+            pointer: CommandRateLimiter::new(pointer_max, pointer_window),
+        }
+    }
+
+    pub fn allow(&mut self, category: CommandCategory) -> bool {
+        match category {
+            CommandCategory::Discrete => self.discrete.allow(),
+            CommandCategory::Pointer => self.pointer.allow(),
+        }
+    }
+
+    #[cfg(test)]
+    fn allow_at(&mut self, category: CommandCategory, now: Instant) -> bool {
+        match category {
+            CommandCategory::Discrete => self.discrete.allow_at(now),
+            CommandCategory::Pointer => self.pointer.allow_at(now),
+        }
+    }
+}
+
 fn prune_deque(q: &mut VecDeque<Instant>, now: Instant, window: Duration) {
     while let Some(&front) = q.front() {
         if now.saturating_duration_since(front) >= window {
@@ -176,5 +236,35 @@ mod tests {
         assert!(!throttle.allow_at(t0 + Duration::from_millis(200)));
         // Once window rolls past t0 + 1s, commands are allowed again
         assert!(throttle.allow_at(t0 + Duration::from_millis(1050)));
+    }
+
+    #[test]
+    fn client_rate_limiters_isolate_pointer_stream_from_discrete_commands() {
+        let mut limiters = ClientRateLimiters::new(
+            2,
+            Duration::from_secs(1),
+            60,
+            Duration::from_secs(1),
+        );
+        let t0 = Instant::now();
+
+        // Exhaust discrete bucket (2/sec)
+        assert!(limiters.allow_at(CommandCategory::Discrete, t0));
+        assert!(limiters.allow_at(CommandCategory::Discrete, t0 + Duration::from_millis(10)));
+        assert!(!limiters.allow_at(CommandCategory::Discrete, t0 + Duration::from_millis(20)));
+
+        // Pointer bucket remains completely unaffected and permits 60fps stream
+        for i in 0..60 {
+            assert!(
+                limiters.allow_at(CommandCategory::Pointer, t0 + Duration::from_millis(i * 15)),
+                "pointer event {i} should be allowed"
+            );
+        }
+        // 61st pointer event within the 1s window is throttled
+        assert!(!limiters.allow_at(CommandCategory::Pointer, t0 + Duration::from_millis(950)));
+
+        // Window expiry resets both buckets
+        assert!(limiters.allow_at(CommandCategory::Discrete, t0 + Duration::from_secs(2)));
+        assert!(limiters.allow_at(CommandCategory::Pointer, t0 + Duration::from_secs(2)));
     }
 }

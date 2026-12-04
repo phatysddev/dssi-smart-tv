@@ -11,7 +11,7 @@
 - **เป้าหมาย:** แอปพลิเคชัน Smart TV Launcher (Big Picture Mode / 10-foot UI) บน Ubuntu Linux (พร้อมรองรับ macOS Apple Silicon) สำหรับเปิดใช้งาน YouTube TV และ Netflix แบบเต็มจอเสมือนสมาร์ททีวี พร้อมระบบ **สแกน QR Code ใช้สมาร์ทโฟนเป็นรีโมท (Mobile Web Remote)** ผ่านวง Wi-Fi / LAN เดียวกัน
 - **Frontend:** **Lit** (`LitElement` + Reactive Controllers) + **TypeScript** + **Vite** (และหน้าเว็บ Mobile Remote แบบ Self-contained HTML/CSS/JS เสิร์ฟจาก Rust)
 - **Backend:** **Tauri v2** + **Rust** (รวม Embedded Local HTTP + WebSocket Server ผ่าน `axum` + `tokio`)
-- **Target OS:** Ubuntu Linux เป็นหลัก (`google-chrome-stable`, PipeWire `wpctl` / fallback `pactl`, `systemd-inhibit`, `libxdo`/`xdotool`) และรองรับ macOS Apple Silicon (`aarch64-apple-darwin` ด้วย `osascript`, `caffeinate`, `SwitchAudioSource`)
+- **Target OS:** Ubuntu Linux เป็นหลัก (`google-chrome-stable`, PipeWire `wpctl` / fallback `pactl`, `systemd-inhibit`, `libxdo`/`xdotool`) และรองรับ macOS Apple Silicon (`aarch64-apple-darwin` ด้วย `osascript`, CoreGraphics FFI, `caffeinate`, `SwitchAudioSource`)
 
 ---
 
@@ -77,7 +77,10 @@ dssi-smart-tv/
         │   ├── mod.rs              # State & lifecycle orchestration (`AppLauncher`)
         │   ├── chrome.rs           # Binary resolution, `0700` profile perms, kiosk flags, env sanitization
         │   ├── lock.rs             # `SingletonLock` validation & stale lock cleanup
-        │   └── window.rs           # Cross-platform fullscreen focus restoration
+        │   ├── netflix_nav.rs      # Loopback-only (`127.0.0.1`) CDP injector สำหรับ `https://*.netflix.com/*`
+        │   ├── window.rs           # Cross-platform fullscreen focus restoration
+        │   └── assets/
+        │       └── netflix_spatial_nav.js # สคริปต์ 2D Spatial Navigation, Modal Trap & Skip/Next สำหรับ Netflix
         ├── audio/
         │   ├── mod.rs              # Public API, strict `sink_id` whitelist validation & command runner
         │   ├── types.rs            # `AudioSink`, `AudioStatus`, `classify_sink_short`
@@ -89,13 +92,13 @@ dssi-smart-tv/
         └── remote/
             ├── mod.rs              # Public facade (`RemoteServer`, `RemoteBridge`, `TauriRemoteBridge`)
             ├── server.rs           # Axum HTTP + WebSocket server, security headers & graceful shutdown
-            ├── protocol.rs         # Strict typed serde enums (`NavKey`, `LaunchAppId`, `ClientMessage`)
+            ├── protocol.rs         # Strict typed serde enums (`NavKey`, `LaunchAppId`, `MouseButton`, `ClientMessage`) + clamping
             ├── auth.rs             # CSPRNG `OsRng` token, constant-time compare, Host/Origin validation
-            ├── rate_limit.rs       # Per-IP HTTP 429 brute-force limiter & per-client command throttle
+            ├── rate_limit.rs       # Per-IP HTTP 429 brute-force limiter & split discrete/pointer command throttles
             ├── qr.rs               # Offline SVG QR Code generator
-            ├── input_router.rs     # Type-safe OS keystroke synthesis (`libxdo`/`xdotool` / `osascript`)
+            ├── input_router.rs     # Type-safe OS key & mouse synthesis (cached `libxdo`/`xdotool` / macOS `osascript` + CoreGraphics FFI)
             └── assets/
-                └── remote_ui.html  # หน้าเว็บ Mobile Web Remote แบบฝังในไบนารี (`include_str!`)
+                └── remote_ui.html  # หน้าเว็บ Mobile Web Remote (D-Pad + Precision Trackpad Cursor) แบบฝังในไบนารี (`include_str!`)
 ```
 
 ---
@@ -114,7 +117,7 @@ dssi-smart-tv/
    - บังคับส่ง `--user-data-dir=<HOME>/.local/share/smarttv-launcher/chrome-profile` (หรือ `DSSI_CHROME_PROFILE_DIR`) พร้อมตั้งสิทธิ์ Unix `0o700` และตรวจสอบล้าง `SingletonLock` ที่ตายแล้วก่อนเปิดเสมอ
 3. **App-Specific URLs, Flags & User-Agent (`FR-2.2`, `FR-2.3`, `FR-2.4`):**
    - **YouTube:** เปิด `https://www.youtube.com/tv` พร้อม Smart TV User-Agent
-   - **Netflix:** เปิด `https://www.netflix.com` โดย **ไม่ปลอม UA** เพื่อรักษา Widevine DRM
+   - **Netflix:** เปิด `https://www.netflix.com` โดย **ไม่ปลอม UA** เพื่อรักษา Widevine DRM และเมื่อ `DSSI_NETFLIX_SPATIAL_NAV=true` ให้เปิด `--remote-debugging-port=0` (เฉพาะ Loopback `127.0.0.1` ผ่าน `DevToolsActivePort` ในโปรไฟล์ `0700` ห้ามเปิด `--remote-allow-origins`) เพื่อฉีด Spatial Navigation เฉพาะ `https://*.netflix.com/*` เท่านั้น
 4. **Graceful Kill & External Exit Detection (`FR-2.5`):** ส่ง `SIGTERM` ก่อน (fallback `SIGKILL` ทั้ง Process Group) พร้อม Background Watcher คอย `wait()` ตรวจจับการปิดจากภายนอก
 
 ### 3.3 Global Shortcuts & Keyboard Navigation
@@ -131,9 +134,9 @@ dssi-smart-tv/
    - สร้าง Session Token (10 ตัวอักษร) ด้วย `OsRng` (CSPRNG) และเปรียบเทียบด้วย `constant_time_eq` เท่านั้น
    - ตรวจสอบ `Host` header (ป้องกัน DNS Rebinding) และ `Origin` header บน `/ws` (ป้องกัน CSWSH)
    - แนบ Security Headers (`Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`) บน `GET /`
-   - บังคับใช้ `max_message_size(1024)` / `max_frame_size(1024)`, Connection Cap (`DSSI_REMOTE_MAX_CLIENTS`), Per-IP HTTP `429` Brute-Force Rate Limiter, และ Per-Client Command Throttling
+   - บังคับใช้ `max_message_size(1024)` / `max_frame_size(1024)`, Connection Cap (`DSSI_REMOTE_MAX_CLIENTS`), Per-IP HTTP `429` Brute-Force Rate Limiter, และ Per-Client Command Throttling แบบแยก Bucket (Discrete commands ≤ 20/sec และ Pointer stream `mouse_move`/`mouse_scroll` ≤ 90/sec)
 4. **Subprocess & Command Injection Prevention:**
-   - แปลงคำสั่ง WebSocket เป็น strict serde enum (`NavKey`, `LaunchAppId`) ห้ามส่ง `String` ดิบไปยัง `libxdo`/`xdotool`/`osascript`
+   - แปลงคำสั่ง WebSocket เป็น strict serde enum (`NavKey`, `LaunchAppId`, `MouseButton`) และบังคับ Clamp ค่า `MouseMove` (`-250..=250`) / `MouseScroll` (`-15..=15`) ห้ามส่ง `String` ดิบไปยัง `libxdo`/`xdotool`/`osascript`/CoreGraphics FFI
    - ตรวจสอบ `sink_id` ใน `audio::set_audio_sink` ด้วย Whitelist (Linux: `[A-Za-z0-9_.:-]`, ยาว ≤ 128, ห้ามขึ้นต้นด้วย `-`) ป้องกัน Flag/Argument Injection 100%
 
 ### 3.5 OS Integration & Clean Shutdown (`FR-3.1`, `FR-3.2`, `NFR-3`)

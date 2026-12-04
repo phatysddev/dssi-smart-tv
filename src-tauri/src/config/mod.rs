@@ -17,6 +17,7 @@ pub const MAX_REMOTE_MAX_CLIENTS: usize = 32;
 
 pub const DEFAULT_CURSOR_IDLE_MS: u64 = 3_000;
 pub const MIN_CURSOR_IDLE_MS: u64 = 500;
+pub const DEFAULT_NETFLIX_SPATIAL_NAV: bool = true;
 
 /// Pairing token length (10 chars from 32-char unambiguous alphabet = 50 bits of entropy).
 pub const REMOTE_TOKEN_LENGTH: usize = 10;
@@ -30,17 +31,26 @@ pub const WS_AUTH_WINDOW: Duration = Duration::from_secs(60);
 pub const WS_AUTH_TRACKED_IP_CAP: usize = 1_024;
 pub const WS_CLIENT_MAX_COMMANDS_PER_WINDOW: usize = 20;
 pub const WS_CLIENT_COMMAND_WINDOW: Duration = Duration::from_secs(1);
+pub const WS_CLIENT_MAX_POINTER_EVENTS_PER_WINDOW: usize = 90;
+pub const WS_CLIENT_POINTER_WINDOW: Duration = Duration::from_secs(1);
+
+/// Remote trackpad / mouse protocol safety bounds.
+pub const MOUSE_MOVE_DELTA_CLAMP: i16 = 250;
+pub const MOUSE_SCROLL_DELTA_CLAMP: i16 = 15;
 
 /// Audio & volume defaults/validation bounds.
 pub const DEFAULT_VOLUME_FALLBACK: u8 = 70;
 pub const VOLUME_DELTA_CLAMP: i32 = 25;
 pub const MAX_SINK_ID_LEN: usize = 128;
 
-/// Process lifecycle & window focus timing constants.
+/// Process lifecycle, Netflix loopback CDP attachment & window focus timing constants.
 pub const CHROME_SIGTERM_TIMEOUT: Duration = Duration::from_millis(2_500);
 pub const CHROME_SIGTERM_POLL_INTERVAL: Duration = Duration::from_millis(40);
 pub const CHROME_SIGKILL_TIMEOUT: Duration = Duration::from_millis(500);
 pub const CHROME_SIGKILL_POLL_INTERVAL: Duration = Duration::from_millis(25);
+pub const NETFLIX_CDP_ATTACH_TIMEOUT: Duration = Duration::from_secs(12);
+pub const NETFLIX_CDP_POLL_INTERVAL: Duration = Duration::from_millis(80);
+pub const NETFLIX_CDP_IO_TIMEOUT: Duration = Duration::from_secs(3);
 pub const WINDOW_FOCUS_RETRY_DELAY: Duration = Duration::from_millis(120);
 pub const INHIBITOR_SIGTERM_TIMEOUT: Duration = Duration::from_millis(800);
 pub const INHIBITOR_POLL_INTERVAL: Duration = Duration::from_millis(30);
@@ -55,6 +65,7 @@ pub const ENV_REMOTE_MAX_CLIENTS: &str = "DSSI_REMOTE_MAX_CLIENTS";
 pub const ENV_CHROME_BIN: &str = "DSSI_CHROME_BIN";
 pub const ENV_CHROME_PROFILE_DIR: &str = "DSSI_CHROME_PROFILE_DIR";
 pub const ENV_CURSOR_IDLE_MS: &str = "DSSI_CURSOR_IDLE_MS";
+pub const ENV_NETFLIX_SPATIAL_NAV: &str = "DSSI_NETFLIX_SPATIAL_NAV";
 
 /// Validated runtime configuration loaded from `DSSI_*` environment variables.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +77,7 @@ pub struct AppConfig {
     pub chrome_bin: Option<PathBuf>,
     pub chrome_profile_dir: Option<PathBuf>,
     pub cursor_idle_ms: u64,
+    pub netflix_spatial_nav: bool,
 }
 
 impl Default for AppConfig {
@@ -78,6 +90,7 @@ impl Default for AppConfig {
             chrome_bin: None,
             chrome_profile_dir: None,
             cursor_idle_ms: DEFAULT_CURSOR_IDLE_MS,
+            netflix_spatial_nav: DEFAULT_NETFLIX_SPATIAL_NAV,
         }
     }
 }
@@ -168,6 +181,16 @@ impl AppConfig {
             }
         }
 
+        if let Some(raw) = non_empty(&lookup, ENV_NETFLIX_SPATIAL_NAV) {
+            match parse_bool(&raw) {
+                Some(v) => cfg.netflix_spatial_nav = v,
+                None => eprintln!(
+                    "[config] Warning: invalid {ENV_NETFLIX_SPATIAL_NAV}='{raw}'; using default ({})",
+                    cfg.netflix_spatial_nav
+                ),
+            }
+        }
+
         cfg
     }
 
@@ -216,6 +239,12 @@ impl AppConfig {
 
         if let Some(raw) = non_empty(&lookup, ENV_CURSOR_IDLE_MS) {
             cfg.cursor_idle_ms = parse_cursor_idle_ms(&raw)?;
+        }
+
+        if let Some(raw) = non_empty(&lookup, ENV_NETFLIX_SPATIAL_NAV) {
+            cfg.netflix_spatial_nav = parse_bool(&raw).ok_or_else(|| {
+                AppError::Config(format!("ค่าคอนฟิก {ENV_NETFLIX_SPATIAL_NAV} ไม่ถูกต้อง"))
+            })?;
         }
 
         Ok(cfg)
@@ -309,6 +338,7 @@ mod tests {
         assert_eq!(cfg.chrome_bin, None);
         assert_eq!(cfg.chrome_profile_dir, None);
         assert_eq!(cfg.cursor_idle_ms, 3000);
+        assert!(cfg.netflix_spatial_nav);
     }
 
     #[test]
@@ -334,6 +364,7 @@ mod tests {
         map.insert("DSSI_CHROME_BIN", fake_bin_str.as_str());
         map.insert("DSSI_CHROME_PROFILE_DIR", "/tmp/dssi-profile-test");
         map.insert("DSSI_CURSOR_IDLE_MS", "5000");
+        map.insert("DSSI_NETFLIX_SPATIAL_NAV", "false");
 
         let cfg = AppConfig::try_from_lookup(lookup_from(&map)).unwrap();
         assert!(!cfg.remote_enabled);
@@ -346,6 +377,7 @@ mod tests {
             Some(Path::new("/tmp/dssi-profile-test"))
         );
         assert_eq!(cfg.cursor_idle_ms, 5000);
+        assert!(!cfg.netflix_spatial_nav);
 
         let _ = fs::remove_file(&fake_bin);
     }
@@ -392,6 +424,7 @@ mod tests {
         map.insert("DSSI_REMOTE_MAX_CLIENTS", "0");
         map.insert("DSSI_CHROME_BIN", "/nonexistent/chrome/binary");
         map.insert("DSSI_CURSOR_IDLE_MS", "50");
+        map.insert("DSSI_NETFLIX_SPATIAL_NAV", "invalid-bool");
 
         let cfg = AppConfig::load_with_fallback(lookup_from(&map));
         assert_eq!(cfg, AppConfig::default());

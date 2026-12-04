@@ -1,3 +1,4 @@
+use crate::config::{MOUSE_MOVE_DELTA_CLAMP, MOUSE_SCROLL_DELTA_CLAMP};
 use serde::{Deserialize, Serialize};
 
 pub const REMOTE_CLIENTS_CHANGED_EVENT: &str = "remote-clients-changed";
@@ -36,7 +37,15 @@ impl LaunchAppId {
     }
 }
 
-/// Strict client-to-server WebSocket command protocol (no raw strings for keys or apps).
+/// Strictly typed mouse buttons accepted over the Mobile Remote WebSocket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseButton {
+    Left,
+    Right,
+}
+
+/// Strict client-to-server WebSocket command protocol (no raw strings for keys, buttons, or apps).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMessage {
@@ -51,6 +60,37 @@ pub enum ClientMessage {
         #[serde(rename = "appId")]
         app_id: LaunchAppId,
     },
+    MouseMove {
+        dx: i16,
+        dy: i16,
+    },
+    MouseClick {
+        button: MouseButton,
+    },
+    MouseScroll {
+        dy: i16,
+    },
+}
+
+impl ClientMessage {
+    /// Returns `true` for high-frequency trackpad stream messages (`mouse_move`, `mouse_scroll`)
+    /// that use a dedicated per-client rate limiter bucket independent of discrete key commands.
+    pub fn is_pointer_stream(&self) -> bool {
+        matches!(self, Self::MouseMove { .. } | Self::MouseScroll { .. })
+    }
+}
+
+/// Clamps relative pointer motion deltas to safe bounds (`-250..=250` per event).
+pub fn clamp_mouse_delta(dx: i16, dy: i16) -> (i16, i16) {
+    (
+        dx.clamp(-MOUSE_MOVE_DELTA_CLAMP, MOUSE_MOVE_DELTA_CLAMP),
+        dy.clamp(-MOUSE_MOVE_DELTA_CLAMP, MOUSE_MOVE_DELTA_CLAMP),
+    )
+}
+
+/// Clamps vertical scroll wheel steps to safe bounds (`-15..=15` per event).
+pub fn clamp_mouse_scroll(dy: i16) -> i16 {
+    dy.clamp(-MOUSE_SCROLL_DELTA_CLAMP, MOUSE_SCROLL_DELTA_CLAMP)
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -124,6 +164,26 @@ mod tests {
                 app_id: LaunchAppId::Netflix
             }
         );
+
+        let mmove: ClientMessage =
+            serde_json::from_str(r#"{"type":"mouse_move","dx":18,"dy":-24}"#).unwrap();
+        assert_eq!(mmove, ClientMessage::MouseMove { dx: 18, dy: -24 });
+        assert!(mmove.is_pointer_stream());
+
+        let mclick: ClientMessage =
+            serde_json::from_str(r#"{"type":"mouse_click","button":"left"}"#).unwrap();
+        assert_eq!(
+            mclick,
+            ClientMessage::MouseClick {
+                button: MouseButton::Left
+            }
+        );
+        assert!(!mclick.is_pointer_stream());
+
+        let mscroll: ClientMessage =
+            serde_json::from_str(r#"{"type":"mouse_scroll","dy":3}"#).unwrap();
+        assert_eq!(mscroll, ClientMessage::MouseScroll { dy: 3 });
+        assert!(mscroll.is_pointer_stream());
     }
 
     #[test]
@@ -140,7 +200,30 @@ mod tests {
             r#"{"type":"launch","appId":"chromium"}"#
         )
         .is_err());
+        assert!(serde_json::from_str::<ClientMessage>(
+            r#"{"type":"mouse_click","button":"middle"}"#
+        )
+        .is_err());
+        assert!(serde_json::from_str::<ClientMessage>(
+            r#"{"type":"mouse_move","dx":99999,"dy":0}"#
+        )
+        .is_err());
         assert!(serde_json::from_str::<ClientMessage>(r#"{"type":"exec","cmd":"id"}"#).is_err());
+    }
+
+    #[test]
+    fn mouse_clamping_enforces_safe_bounds() {
+        assert_eq!(clamp_mouse_delta(12, -34), (12, -34));
+        assert_eq!(clamp_mouse_delta(1000, -1000), (250, -250));
+        assert_eq!(clamp_mouse_delta(i16::MAX, i16::MIN), (250, -250));
+
+        assert_eq!(clamp_mouse_scroll(0), 0);
+        assert_eq!(clamp_mouse_scroll(5), 5);
+        assert_eq!(clamp_mouse_scroll(-5), -5);
+        assert_eq!(clamp_mouse_scroll(100), 15);
+        assert_eq!(clamp_mouse_scroll(-100), -15);
+        assert_eq!(clamp_mouse_scroll(i16::MAX), 15);
+        assert_eq!(clamp_mouse_scroll(i16::MIN), -15);
     }
 
     #[test]

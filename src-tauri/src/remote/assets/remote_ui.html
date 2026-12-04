@@ -232,8 +232,110 @@
       bottom: 44px;
       font-size: 11px;
       letter-spacing: 0.02em;
-      color: rgba(244, 244, 246, 0.18);
+      color: rgba(244, 244, 246, 0.22);
       pointer-events: none;
+      text-align: center;
+      padding: 0 18px;
+      transition: color 180ms ease;
+    }
+
+    /* Compact Monochrome Trackpad Mode Pill (D-Pad <-> Cursor) */
+    .mode-switch {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      z-index: 5;
+      display: inline-flex;
+      align-items: center;
+      padding: 2px;
+      border-radius: 999px;
+      background: rgba(9, 9, 11, 0.72);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      transition: border-color 180ms ease, background 180ms ease;
+    }
+
+    .mode-switch.is-featured {
+      border-color: var(--border-strong);
+      background: rgba(18, 18, 21, 0.88);
+    }
+
+    .mode-opt {
+      border: none;
+      background: transparent;
+      color: var(--text-2);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 500;
+      letter-spacing: -0.01em;
+      line-height: 1;
+      padding: 6px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+      outline: none;
+      transition: background 150ms ease, color 150ms ease;
+    }
+
+    .mode-opt.is-active {
+      background: var(--surface-press);
+      color: var(--text-1);
+      box-shadow: var(--specular);
+    }
+
+    /* Subtle Precision Trackpad Surface (Cursor Mode) */
+    .pad-cursor-grid {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      opacity: 0;
+      background-image: radial-gradient(rgba(255, 255, 255, 0.065) 1px, transparent 1px);
+      background-size: 20px 20px;
+      background-position: center;
+      transition: opacity 200ms ease;
+    }
+
+    .pad-click-pulse {
+      position: absolute;
+      width: 44px;
+      height: 44px;
+      margin-left: -22px;
+      margin-top: -22px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.36);
+      background: rgba(255, 255, 255, 0.1);
+      pointer-events: none;
+      opacity: 0;
+      transform: scale(0.5);
+    }
+
+    .pad-click-pulse.is-pulsing {
+      animation: click-pulse 260ms var(--ease) forwards;
+    }
+
+    @keyframes click-pulse {
+      0% { opacity: 0.9; transform: scale(0.55); }
+      100% { opacity: 0; transform: scale(1.35); }
+    }
+
+    .trackpad[data-mode="cursor"] {
+      background: #101013;
+      border-color: rgba(255, 255, 255, 0.11);
+    }
+
+    .trackpad[data-mode="cursor"] .pad-cursor-grid {
+      opacity: 1;
+    }
+
+    .trackpad[data-mode="cursor"] .edge-mark,
+    .trackpad[data-mode="cursor"] .pad-center {
+      opacity: 0;
+      transform: scale(0.88);
+    }
+
+    .trackpad[data-mode="cursor"] .pad-caption {
+      bottom: 18px;
+      color: rgba(244, 244, 246, 0.28);
     }
 
     /* 3. Tactile Hardware Button Cluster */
@@ -420,9 +522,16 @@
       <div class="vol-readout" id="volReadout">--%</div>
     </header>
 
-    <!-- Unified Touch + Edge D-Pad Surface -->
-    <main class="trackpad" id="trackpad" aria-label="Navigation Pad">
+    <!-- Unified Touch + Edge D-Pad / Precision Trackpad Cursor Surface -->
+    <main class="trackpad" id="trackpad" data-mode="dpad" aria-label="Navigation Pad">
       <div class="pad-glow"></div>
+      <div class="pad-cursor-grid"></div>
+      <div class="pad-click-pulse" id="padClickPulse"></div>
+
+      <div class="mode-switch" id="modeSwitch" role="tablist" aria-label="โหมดการควบคุม">
+        <button class="mode-opt is-active" id="modeDpad" data-mode="dpad" type="button" role="tab" aria-selected="true">ทิศทาง</button>
+        <button class="mode-opt" id="modeCursor" data-mode="cursor" type="button" role="tab" aria-selected="false">เคอร์เซอร์</button>
+      </div>
 
       <svg class="edge-mark edge-up" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
         <polyline points="17 14 12 9 7 14"></polyline>
@@ -441,7 +550,7 @@
         <div class="pad-center-dot"></div>
       </div>
 
-      <span class="pad-caption">ปัดหรือแตะเพื่อควบคุม</span>
+      <span class="pad-caption" id="padCaption">ปัดหรือแตะเพื่อควบคุม</span>
     </main>
 
     <!-- Hardware Control Cluster -->
@@ -518,12 +627,18 @@
         activeApp: null,
         volume: null,
         muted: false,
+        padMode: "dpad",
       };
 
       const connDot = document.getElementById("connDot");
       const nowContext = document.getElementById("nowContext");
       const volReadout = document.getElementById("volReadout");
       const trackpad = document.getElementById("trackpad");
+      const padCaption = document.getElementById("padCaption");
+      const padClickPulse = document.getElementById("padClickPulse");
+      const modeSwitch = document.getElementById("modeSwitch");
+      const modeDpad = document.getElementById("modeDpad");
+      const modeCursor = document.getElementById("modeCursor");
       const btnVolDown = document.getElementById("btnVolDown");
       const btnVolUp = document.getElementById("btnVolUp");
       const btnMute = document.getElementById("btnMute");
@@ -586,6 +701,17 @@
 
         pillYoutube.classList.toggle("is-running", state.activeApp === "youtube");
         pillNetflix.classList.toggle("is-running", state.activeApp === "netflix");
+
+        const isCursor = state.padMode === "cursor";
+        trackpad.setAttribute("data-mode", state.padMode);
+        modeSwitch.classList.toggle("is-featured", state.activeApp !== null);
+        modeDpad.classList.toggle("is-active", !isCursor);
+        modeDpad.setAttribute("aria-selected", String(!isCursor));
+        modeCursor.classList.toggle("is-active", isCursor);
+        modeCursor.setAttribute("aria-selected", String(isCursor));
+        padCaption.textContent = isCursor
+          ? "ลาก 1 นิ้วเลื่อน · แตะคลิก · 2 นิ้วเลื่อนหน้า"
+          : "ปัดหรือแตะเพื่อควบคุม";
       }
 
       function scheduleReconnect() {
@@ -662,13 +788,13 @@
         });
       }
 
-      function sendCommand(payload) {
+      function sendCommand(payload, silent = false) {
         if (state.rejected) {
-          showNotice("เซสชันหมดอายุ กรุณาสแกน QR ใหม่บนทีวี", 2400);
+          if (!silent) showNotice("เซสชันหมดอายุ กรุณาสแกน QR ใหม่บนทีวี", 2400);
           return false;
         }
         if (!ws || ws.readyState !== WebSocket.OPEN) {
-          showNotice("กำลังเชื่อมต่อกับทีวี...");
+          if (!silent) showNotice("กำลังเชื่อมต่อกับทีวี...");
           connect();
           return false;
         }
@@ -700,52 +826,244 @@
         sendCommand({ type: "nav", key });
       }
 
-      // Unified Trackpad: Swipe anywhere OR tap directional edges / center OK
-      let ptrId = null;
-      let startX = 0;
-      let startY = 0;
+      function clamp(val, min, max) {
+        return Math.max(min, Math.min(max, val));
+      }
+
+      function pulseClickAt(clientX, clientY) {
+        const rect = trackpad.getBoundingClientRect();
+        padClickPulse.style.left = `${clientX - rect.left}px`;
+        padClickPulse.style.top = `${clientY - rect.top}px`;
+        padClickPulse.classList.remove("is-pulsing");
+        void padClickPulse.offsetWidth;
+        padClickPulse.classList.add("is-pulsing");
+      }
+
+      // Unified Trackpad State: D-Pad (Swipe/Tap) & Precision Cursor (60fps rAF + Acceleration + 2-Finger Scroll)
+      let dpadPtrId = null;
+      let dpadStartX = 0;
+      let dpadStartY = 0;
+
+      const activePointers = new Map();
+      let maxPointersInGesture = 0;
+      let gestureTravel = 0;
+      let twoFingerScrollActive = false;
+      let prevTwoFingerAvgY = null;
+      let lastMoveTs = 0;
+      let accumMoveX = 0;
+      let accumMoveY = 0;
+      let accumScrollY = 0;
+      let pointerRafId = 0;
+
+      function resetTrackpadGestures() {
+        dpadPtrId = null;
+        activePointers.clear();
+        maxPointersInGesture = 0;
+        gestureTravel = 0;
+        twoFingerScrollActive = false;
+        prevTwoFingerAvgY = null;
+        lastMoveTs = 0;
+        accumMoveX = 0;
+        accumMoveY = 0;
+        accumScrollY = 0;
+        if (pointerRafId) {
+          cancelAnimationFrame(pointerRafId);
+          pointerRafId = 0;
+        }
+      }
+
+      function flushPointerFrame() {
+        pointerRafId = 0;
+        if (state.padMode !== "cursor") {
+          accumMoveX = 0;
+          accumMoveY = 0;
+          accumScrollY = 0;
+          return;
+        }
+
+        const dx = clamp(Math.trunc(accumMoveX), -250, 250);
+        const dy = clamp(Math.trunc(accumMoveY), -250, 250);
+        if (dx !== 0 || dy !== 0) {
+          accumMoveX -= dx;
+          accumMoveY -= dy;
+          sendCommand({ type: "mouse_move", dx, dy }, true);
+        }
+
+        const scrollSteps = clamp(Math.trunc(accumScrollY / 16), -15, 15);
+        if (scrollSteps !== 0) {
+          accumScrollY -= scrollSteps * 16;
+          sendCommand({ type: "mouse_scroll", dy: scrollSteps }, true);
+          flashPad(scrollSteps > 0 ? "down" : "up");
+        }
+      }
+
+      function schedulePointerFlush() {
+        if (!pointerRafId) {
+          pointerRafId = requestAnimationFrame(flushPointerFrame);
+        }
+      }
+
+      // Mode Switcher Pill (prevent clicks/touches from bubbling into trackpad gestures)
+      ["pointerdown", "pointerup", "pointermove"].forEach((evt) => {
+        modeSwitch.addEventListener(evt, (e) => e.stopPropagation());
+      });
+
+      modeSwitch.querySelectorAll("[data-mode]").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const nextMode = btn.getAttribute("data-mode");
+          if (nextMode !== "dpad" && nextMode !== "cursor") return;
+          if (state.padMode === nextMode) return;
+          haptic(10);
+          resetTrackpadGestures();
+          state.padMode = nextMode;
+          render();
+        });
+      });
 
       trackpad.addEventListener("pointerdown", (e) => {
-        ptrId = e.pointerId;
-        startX = e.clientX;
-        startY = e.clientY;
-        trackpad.setPointerCapture(e.pointerId);
+        if (e.target && e.target.closest("#modeSwitch")) return;
+
+        if (state.padMode === "dpad") {
+          dpadPtrId = e.pointerId;
+          dpadStartX = e.clientX;
+          dpadStartY = e.clientY;
+          try { trackpad.setPointerCapture(e.pointerId); } catch {}
+          return;
+        }
+
+        // Precision Trackpad Cursor Mode
+        try { trackpad.setPointerCapture(e.pointerId); } catch {}
+        const now = performance.now();
+        if (activePointers.size === 0) {
+          maxPointersInGesture = 0;
+          gestureTravel = 0;
+          twoFingerScrollActive = false;
+          prevTwoFingerAvgY = null;
+          lastMoveTs = now;
+        }
+
+        activePointers.set(e.pointerId, {
+          x: e.clientX,
+          y: e.clientY,
+          prevX: e.clientX,
+          prevY: e.clientY,
+          startTime: now,
+        });
+        maxPointersInGesture = Math.max(maxPointersInGesture, activePointers.size);
+
+        if (activePointers.size >= 2) {
+          twoFingerScrollActive = true;
+          const pts = Array.from(activePointers.values());
+          prevTwoFingerAvgY = (pts[0].y + pts[1].y) / 2;
+        }
+      });
+
+      trackpad.addEventListener("pointermove", (e) => {
+        if (state.padMode !== "cursor") return;
+        const ptr = activePointers.get(e.pointerId);
+        if (!ptr) return;
+
+        const now = performance.now();
+        ptr.prevX = ptr.x;
+        ptr.prevY = ptr.y;
+        ptr.x = e.clientX;
+        ptr.y = e.clientY;
+
+        if (activePointers.size >= 2) {
+          twoFingerScrollActive = true;
+          const pts = Array.from(activePointers.values());
+          const avgY = (pts[0].y + pts[1].y) / 2;
+          if (prevTwoFingerAvgY !== null) {
+            // Natural mobile scroll: drag 2 fingers up -> positive dy (scroll page down)
+            accumScrollY += -(avgY - prevTwoFingerAvgY);
+            schedulePointerFlush();
+          }
+          prevTwoFingerAvgY = avgY;
+          return;
+        }
+
+        if (twoFingerScrollActive) return;
+
+        const rawDx = ptr.x - ptr.prevX;
+        const rawDy = ptr.y - ptr.prevY;
+        const dist = Math.hypot(rawDx, rawDy);
+        if (dist === 0) return;
+
+        const dt = Math.max(4, now - (lastMoveTs || now - 16));
+        lastMoveTs = now;
+        gestureTravel += dist;
+
+        // Smooth pointer acceleration curve: precise at low speed, swift across TV at high speed
+        const speed = dist / dt;
+        const gain = 1.15 + Math.min(2.45, Math.pow(speed, 1.18) * 1.35);
+        accumMoveX += rawDx * gain;
+        accumMoveY += rawDy * gain;
+        schedulePointerFlush();
       });
 
       trackpad.addEventListener("pointerup", (e) => {
-        if (e.pointerId !== ptrId) return;
-        ptrId = null;
+        if (state.padMode === "dpad") {
+          if (e.pointerId !== dpadPtrId) return;
+          dpadPtrId = null;
 
-        const dx = e.clientX - startX;
-        const dy = e.clientY - startY;
-        const dist = Math.hypot(dx, dy);
+          const dx = e.clientX - dpadStartX;
+          const dy = e.clientY - dpadStartY;
+          const dist = Math.hypot(dx, dy);
 
-        // Swipe gesture
-        if (dist >= 24) {
-          if (Math.abs(dx) > Math.abs(dy)) {
-            emitNav(dx > 0 ? "right" : "left");
+          // Swipe gesture
+          if (dist >= 24) {
+            if (Math.abs(dx) > Math.abs(dy)) {
+              emitNav(dx > 0 ? "right" : "left");
+            } else {
+              emitNav(dy > 0 ? "down" : "up");
+            }
+            return;
+          }
+
+          // Tap gesture: check if center circle or outer directional quadrant
+          const rect = trackpad.getBoundingClientRect();
+          const relX = (e.clientX - (rect.left + rect.width / 2)) / (rect.width / 2);
+          const relY = (e.clientY - (rect.top + rect.height / 2)) / (rect.height / 2);
+
+          if (Math.hypot(relX, relY) < 0.42) {
+            emitNav("select");
+          } else if (Math.abs(relX) > Math.abs(relY)) {
+            emitNav(relX > 0 ? "right" : "left");
           } else {
-            emitNav(dy > 0 ? "down" : "up");
+            emitNav(relY > 0 ? "down" : "up");
           }
           return;
         }
 
-        // Tap gesture: check if center circle or outer directional quadrant
-        const rect = trackpad.getBoundingClientRect();
-        const relX = (e.clientX - (rect.left + rect.width / 2)) / (rect.width / 2);
-        const relY = (e.clientY - (rect.top + rect.height / 2)) / (rect.height / 2);
+        // Precision Trackpad Cursor Mode
+        const ptr = activePointers.get(e.pointerId);
+        if (!ptr) return;
+        activePointers.delete(e.pointerId);
 
-        if (Math.hypot(relX, relY) < 0.42) {
-          emitNav("select");
-        } else if (Math.abs(relX) > Math.abs(relY)) {
-          emitNav(relX > 0 ? "right" : "left");
-        } else {
-          emitNav(relY > 0 ? "down" : "up");
+        if (activePointers.size < 2) {
+          prevTwoFingerAvgY = null;
+        }
+
+        if (activePointers.size === 0) {
+          const duration = performance.now() - ptr.startTime;
+          const isSingleTap = !twoFingerScrollActive && maxPointersInGesture === 1 && gestureTravel < 9 && duration < 260;
+
+          if (isSingleTap) {
+            haptic(10);
+            pulseClickAt(e.clientX, e.clientY);
+            sendCommand({ type: "mouse_click", button: "left" });
+          }
+
+          maxPointersInGesture = 0;
+          gestureTravel = 0;
+          twoFingerScrollActive = false;
+          prevTwoFingerAvgY = null;
         }
       });
 
       trackpad.addEventListener("pointercancel", () => {
-        ptrId = null;
+        resetTrackpadGestures();
       });
 
       // Cluster buttons

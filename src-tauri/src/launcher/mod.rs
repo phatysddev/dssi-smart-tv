@@ -1,5 +1,6 @@
 pub mod chrome;
 pub mod lock;
+pub mod netflix_nav;
 pub mod window;
 
 use crate::config::{
@@ -12,6 +13,9 @@ use chrome::{
     resolve_chrome_profile_dir, sanitize_child_env,
 };
 use lock::cleanup_stale_chrome_locks;
+use netflix_nav::{
+    remove_stale_devtools_port_file, start_netflix_cdp_session, NetflixNavSession,
+};
 use serde::Serialize;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
@@ -68,6 +72,7 @@ struct ActiveAppProcess {
     pid: u32,
     generation: u64,
     suppress_exit_event: bool,
+    netflix_nav_session: Option<NetflixNavSession>,
 }
 
 struct LauncherInner {
@@ -76,9 +81,10 @@ struct LauncherInner {
 }
 
 #[derive(Clone)]
-struct LauncherPaths {
+struct LauncherSettings {
     chrome_bin_override: Option<PathBuf>,
     chrome_profile_override: Option<PathBuf>,
+    netflix_spatial_nav: bool,
 }
 
 /// Manages the lifecycle of the single active `google-chrome-stable` kiosk process (FR-2.1..FR-2.5).
@@ -88,7 +94,7 @@ pub struct AppLauncher {
     /// without blocking the background `child.wait()` watcher thread from updating `inner`.
     op_lock: Arc<Mutex<()>>,
     inner: Arc<Mutex<LauncherInner>>,
-    paths: LauncherPaths,
+    settings: LauncherSettings,
 }
 
 impl AppLauncher {
@@ -99,9 +105,10 @@ impl AppLauncher {
                 active: None,
                 generation: 0,
             })),
-            paths: LauncherPaths {
+            settings: LauncherSettings {
                 chrome_bin_override: config.chrome_bin.clone(),
                 chrome_profile_override: config.chrome_profile_dir.clone(),
+                netflix_spatial_nav: config.netflix_spatial_nav,
             },
         }
     }
@@ -121,14 +128,18 @@ impl AppLauncher {
         // Suppress its exit event so the UI does not flicker to idle mid-switch.
         self.terminate_active_process(true);
 
-        let chrome_bin = resolve_chrome_binary(self.paths.chrome_bin_override.as_deref())?;
-        let profile_dir = resolve_chrome_profile_dir(self.paths.chrome_profile_override.as_deref())?;
+        let chrome_bin = resolve_chrome_binary(self.settings.chrome_bin_override.as_deref())?;
+        let profile_dir =
+            resolve_chrome_profile_dir(self.settings.chrome_profile_override.as_deref())?;
         ensure_secure_profile_dir(&profile_dir)?;
 
-        // Clean up any stale SingletonLock left over from a previous crash or power loss.
+        // Clean up any stale SingletonLock and stale DevToolsActivePort from a previous run.
         cleanup_stale_chrome_locks(&profile_dir);
+        remove_stale_devtools_port_file(&profile_dir);
 
-        let args = build_chrome_args(app, &profile_dir);
+        let enable_netflix_nav =
+            app == StreamingApp::Netflix && self.settings.netflix_spatial_nav;
+        let args = build_chrome_args(app, &profile_dir, enable_netflix_nav);
         let mut cmd = Command::new(&chrome_bin);
         sanitize_child_env(&mut cmd);
         cmd.args(&args)
@@ -163,6 +174,12 @@ impl AppLauncher {
         })?;
 
         let pid = child.id();
+        let netflix_nav_session = if enable_netflix_nav {
+            Some(start_netflix_cdp_session(profile_dir.clone()))
+        } else {
+            None
+        };
+
         let generation = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             guard.generation += 1;
@@ -172,6 +189,7 @@ impl AppLauncher {
                 pid,
                 generation: gen,
                 suppress_exit_event: false,
+                netflix_nav_session,
             });
             gen
         };
@@ -195,7 +213,9 @@ impl AppLauncher {
                 if let Some(active) = guard.active.as_ref() {
                     if active.generation == generation {
                         let notify = !active.suppress_exit_event;
-                        guard.active = None;
+                        if let Some(old) = guard.active.take() {
+                            drop(old.netflix_nav_session);
+                        }
                         notify
                     } else {
                         false
@@ -268,6 +288,9 @@ impl AppLauncher {
             if let Some(active) = guard.active.as_mut() {
                 if suppress_event {
                     active.suppress_exit_event = true;
+                }
+                if let Some(session) = active.netflix_nav_session.take() {
+                    session.stop();
                 }
                 Some((active.pid, active.generation))
             } else {

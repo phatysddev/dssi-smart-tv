@@ -6,16 +6,18 @@ pub mod rate_limit;
 pub mod server;
 
 pub use protocol::{
-    LaunchAppId, NavKey, RemoteClientsChangedPayload, RemoteCommandPayload, RemoteServerInfo,
-    RemoteStateSnapshot, AUDIO_STATE_CHANGED_EVENT, REMOTE_CLIENTS_CHANGED_EVENT,
-    REMOTE_COMMAND_EVENT,
+    clamp_mouse_delta, clamp_mouse_scroll, LaunchAppId, MouseButton, NavKey,
+    RemoteClientsChangedPayload, RemoteCommandPayload, RemoteServerInfo, RemoteStateSnapshot,
+    AUDIO_STATE_CHANGED_EVENT, REMOTE_CLIENTS_CHANGED_EVENT, REMOTE_COMMAND_EVENT,
 };
 pub use server::RemoteServer;
 
 use crate::audio::{self, AudioStatus};
 use crate::config::{DEFAULT_VOLUME_FALLBACK, VOLUME_DELTA_CLAMP};
 use crate::launcher::AppLauncher;
-use input_router::send_os_keystroke;
+use input_router::{
+    send_os_keystroke, send_os_mouse_click, send_os_mouse_move, send_os_mouse_scroll,
+};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter};
 
@@ -28,6 +30,9 @@ pub trait RemoteBridge: Send + Sync + 'static {
     fn on_volume(&self, delta: i32);
     fn on_mute_toggle(&self);
     fn on_launch(&self, app_id: LaunchAppId);
+    fn on_mouse_move(&self, dx: i16, dy: i16);
+    fn on_mouse_click(&self, button: MouseButton);
+    fn on_mouse_scroll(&self, dy: i16);
 }
 
 pub struct TauriRemoteBridge {
@@ -155,5 +160,19 @@ impl RemoteBridge for TauriRemoteBridge {
 
     fn on_launch(&self, app_id: LaunchAppId) {
         let _ = self.launcher.launch_app(&self.app_handle, app_id.as_str());
+    }
+
+    fn on_mouse_move(&self, dx: i16, dy: i16) {
+        let (dx, dy) = clamp_mouse_delta(dx, dy);
+        send_os_mouse_move(dx, dy);
+    }
+
+    fn on_mouse_click(&self, button: MouseButton) {
+        send_os_mouse_click(button);
+    }
+
+    fn on_mouse_scroll(&self, dy: i16) {
+        let dy = clamp_mouse_scroll(dy);
+        send_os_mouse_scroll(dy);
     }
 }

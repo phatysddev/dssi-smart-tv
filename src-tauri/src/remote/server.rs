@@ -6,10 +6,11 @@ use crate::remote::auth::{
     constant_time_eq, generate_session_token, validate_host_header, validate_ws_origin,
 };
 use crate::remote::protocol::{
-    ClientMessage, RemoteServerInfo, RemoteStateMessage, WsQuery,
+    clamp_mouse_delta, clamp_mouse_scroll, ClientMessage, RemoteServerInfo, RemoteStateMessage,
+    WsQuery,
 };
 use crate::remote::qr::generate_qr_svg;
-use crate::remote::rate_limit::{AuthRateLimiter, CommandRateLimiter};
+use crate::remote::rate_limit::{AuthRateLimiter, ClientRateLimiters, CommandCategory};
 use crate::remote::RemoteBridge;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Query, State};
@@ -457,7 +458,7 @@ async fn handle_ws_connection(
     shared.broadcast_state();
 
     let (mut sink, mut stream) = socket.split();
-    let mut cmd_limiter = CommandRateLimiter::default();
+    let mut cmd_limiters = ClientRateLimiters::default();
 
     loop {
         tokio::select! {
@@ -497,14 +498,24 @@ async fn handle_ws_connection(
                             let _ = sink.close().await;
                             break;
                         }
-                        if !cmd_limiter.allow() {
-                            continue;
-                        }
-                        if let Ok(cmd) = serde_json::from_str::<ClientMessage>(text.as_str()) {
-                            let shared_clone = Arc::clone(&shared);
-                            tokio::task::spawn_blocking(move || {
-                                dispatch_client_command(&shared_clone, cmd);
-                            });
+                        match serde_json::from_str::<ClientMessage>(text.as_str()) {
+                            Ok(cmd) => {
+                                let category = if cmd.is_pointer_stream() {
+                                    CommandCategory::Pointer
+                                } else {
+                                    CommandCategory::Discrete
+                                };
+                                if !cmd_limiters.allow(category) {
+                                    continue;
+                                }
+                                let shared_clone = Arc::clone(&shared);
+                                tokio::task::spawn_blocking(move || {
+                                    dispatch_client_command(&shared_clone, cmd);
+                                });
+                            }
+                            Err(_) => {
+                                let _ = cmd_limiters.allow(CommandCategory::Discrete);
+                            }
                         }
                     }
                     Some(Ok(Message::Ping(payload))) => {
@@ -537,6 +548,21 @@ fn dispatch_client_command(shared: &SharedState, cmd: ClientMessage) {
         ClientMessage::Launch { app_id } => {
             shared.bridge.on_launch(app_id);
             shared.broadcast_state();
+        }
+        ClientMessage::MouseMove { dx, dy } => {
+            let (dx, dy) = clamp_mouse_delta(dx, dy);
+            if dx != 0 || dy != 0 {
+                shared.bridge.on_mouse_move(dx, dy);
+            }
+        }
+        ClientMessage::MouseClick { button } => {
+            shared.bridge.on_mouse_click(button);
+        }
+        ClientMessage::MouseScroll { dy } => {
+            let dy = clamp_mouse_scroll(dy);
+            if dy != 0 {
+                shared.bridge.on_mouse_scroll(dy);
+            }
         }
     }
 }
@@ -577,7 +603,7 @@ pub fn detect_local_ipv4() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::remote::protocol::{LaunchAppId, NavKey, RemoteStateSnapshot};
+    use crate::remote::protocol::{LaunchAppId, MouseButton, NavKey, RemoteStateSnapshot};
     use std::net::Ipv4Addr;
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -590,6 +616,9 @@ mod tests {
     struct MockBridge {
         state: Mutex<RemoteStateSnapshot>,
         nav_events: Mutex<Vec<NavKey>>,
+        mouse_moves: Mutex<Vec<(i16, i16)>>,
+        mouse_clicks: Mutex<Vec<MouseButton>>,
+        mouse_scrolls: Mutex<Vec<i16>>,
         client_counts: Mutex<Vec<usize>>,
     }
 
@@ -602,6 +631,9 @@ mod tests {
                     muted: false,
                 }),
                 nav_events: Mutex::new(Vec::new()),
+                mouse_moves: Mutex::new(Vec::new()),
+                mouse_clicks: Mutex::new(Vec::new()),
+                mouse_scrolls: Mutex::new(Vec::new()),
                 client_counts: Mutex::new(Vec::new()),
             }
         }
@@ -634,6 +666,18 @@ mod tests {
         fn on_launch(&self, app_id: LaunchAppId) {
             let mut s = self.state.lock().unwrap();
             s.active_app = Some(app_id.as_str().to_string());
+        }
+
+        fn on_mouse_move(&self, dx: i16, dy: i16) {
+            self.mouse_moves.lock().unwrap().push((dx, dy));
+        }
+
+        fn on_mouse_click(&self, button: MouseButton) {
+            self.mouse_clicks.lock().unwrap().push(button);
+        }
+
+        fn on_mouse_scroll(&self, dy: i16) {
+            self.mouse_scrolls.lock().unwrap().push(dy);
         }
     }
 
@@ -940,6 +984,81 @@ mod tests {
             crate::config::WS_CLIENT_MAX_COMMANDS_PER_WINDOW
         );
         assert!(received >= 1, "expected allowed commands to pass through");
+
+        server.shutdown();
+    }
+
+    #[tokio::test]
+    async fn websocket_routes_clamped_mouse_commands_with_dedicated_pointer_rate_limit() {
+        let bridge = Arc::new(MockBridge::new());
+        let server = RemoteServer::start_with_options(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            0,
+            4,
+            bridge.clone(),
+        )
+        .unwrap();
+        let info = server.info().unwrap();
+        let good_url = format!("ws://127.0.0.1:{}/ws?t={}", info.port, info.token);
+
+        let (mut ws, _) = connect_async(&good_url).await.unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(2), ws.next()).await;
+
+        // Send out-of-range mouse_move & mouse_scroll and a valid left click
+        ws.send(ClientWsMessage::Text(
+            r#"{"type":"mouse_move","dx":999,"dy":-999}"#.into(),
+        ))
+        .await
+        .unwrap();
+        ws.send(ClientWsMessage::Text(
+            r#"{"type":"mouse_scroll","dy":99}"#.into(),
+        ))
+        .await
+        .unwrap();
+        ws.send(ClientWsMessage::Text(
+            r#"{"type":"mouse_click","button":"left"}"#.into(),
+        ))
+        .await
+        .unwrap();
+
+        // Burst 110 pointer events (> 90/sec pointer cap) alongside 1 nav command
+        for _ in 0..110 {
+            ws.send(ClientWsMessage::Text(
+                r#"{"type":"mouse_move","dx":3,"dy":-2}"#.into(),
+            ))
+            .await
+            .unwrap();
+        }
+        ws.send(ClientWsMessage::Text(
+            r#"{"type":"nav","key":"select"}"#.into(),
+        ))
+        .await
+        .unwrap();
+
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        let moves = bridge.mouse_moves.lock().unwrap();
+        let scrolls = bridge.mouse_scrolls.lock().unwrap();
+        let clicks = bridge.mouse_clicks.lock().unwrap();
+        let navs = bridge.nav_events.lock().unwrap();
+
+        assert!(moves.contains(&(250, -250)), "expected clamped mouse_move (250, -250)");
+        assert!(scrolls.contains(&15), "expected clamped mouse_scroll (15)");
+        assert_eq!(*clicks, vec![MouseButton::Left]);
+        assert!(
+            navs.contains(&NavKey::Select),
+            "discrete nav command must not be blocked by pointer bucket saturation"
+        );
+        let total_pointer = moves.len() + scrolls.len();
+        assert!(
+            total_pointer <= crate::config::WS_CLIENT_MAX_POINTER_EVENTS_PER_WINDOW,
+            "pointer stream must be capped at <= {}, got {total_pointer}",
+            crate::config::WS_CLIENT_MAX_POINTER_EVENTS_PER_WINDOW
+        );
+        assert!(
+            total_pointer > crate::config::WS_CLIENT_MAX_COMMANDS_PER_WINDOW,
+            "pointer stream must allow higher throughput than discrete 20/sec bucket, got {total_pointer}"
+        );
 
         server.shutdown();
     }

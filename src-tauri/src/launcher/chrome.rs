@@ -15,7 +15,16 @@ const APP_DATA_DIR_NAME: &str = "smarttv-launcher";
 const PROFILE_DIR_NAME: &str = "chrome-profile";
 
 /// Builds the isolated Chrome command-line arguments for a given streaming app.
-pub fn build_chrome_args(app: StreamingApp, user_data_dir: &Path) -> Vec<String> {
+///
+/// When `enable_netflix_spatial_nav` is `true` and `app == StreamingApp::Netflix`,
+/// attaches `--remote-debugging-port=0` (loopback `127.0.0.1` ephemeral port written to
+/// `<user_data_dir>/DevToolsActivePort` inside the `0700` profile) so the backend can
+/// inject 10-foot Spatial Navigation without ever altering Netflix's User-Agent or Widevine DRM.
+pub fn build_chrome_args(
+    app: StreamingApp,
+    user_data_dir: &Path,
+    enable_netflix_spatial_nav: bool,
+) -> Vec<String> {
     let mut args = vec![
         format!("--user-data-dir={}", user_data_dir.display()),
         "--kiosk".to_string(),
@@ -25,8 +34,15 @@ pub fn build_chrome_args(app: StreamingApp, user_data_dir: &Path) -> Vec<String>
         "--autoplay-policy=no-user-gesture-required".to_string(),
     ];
 
-    if app == StreamingApp::Youtube {
-        args.push(format!("--user-agent={YOUTUBE_TV_USER_AGENT}"));
+    match app {
+        StreamingApp::Youtube => {
+            args.push(format!("--user-agent={YOUTUBE_TV_USER_AGENT}"));
+        }
+        StreamingApp::Netflix => {
+            if enable_netflix_spatial_nav {
+                args.push("--remote-debugging-port=0".to_string());
+            }
+        }
     }
 
     args.push(app.url().to_string());
@@ -163,7 +179,7 @@ mod tests {
     #[test]
     fn youtube_args_include_isolated_profile_kiosk_and_smart_tv_ua() {
         let dir = PathBuf::from("/home/test/.local/share/smarttv-launcher/chrome-profile");
-        let args = build_chrome_args(StreamingApp::Youtube, &dir);
+        let args = build_chrome_args(StreamingApp::Youtube, &dir, true);
 
         assert!(args.contains(&format!("--user-data-dir={}", dir.display())));
         assert!(args.contains(&"--kiosk".to_string()));
@@ -174,6 +190,7 @@ mod tests {
         assert!(args
             .iter()
             .any(|a| a.starts_with("--user-agent=") && a.contains("SMART-TV")));
+        assert!(!args.iter().any(|a| a.starts_with("--remote-debugging-port=")));
         assert_eq!(
             args.last().map(String::as_str),
             Some("https://www.youtube.com/tv")
@@ -181,17 +198,25 @@ mod tests {
     }
 
     #[test]
-    fn netflix_args_omit_smart_tv_user_agent_for_widevine() {
+    fn netflix_args_omit_smart_tv_user_agent_for_widevine_and_toggle_loopback_cdp() {
         let dir = PathBuf::from("/home/test/.local/share/smarttv-launcher/chrome-profile");
-        let args = build_chrome_args(StreamingApp::Netflix, &dir);
+        let args_enabled = build_chrome_args(StreamingApp::Netflix, &dir, true);
 
-        assert!(args.contains(&format!("--user-data-dir={}", dir.display())));
-        assert!(args.contains(&"--kiosk".to_string()));
-        assert!(!args.iter().any(|a| a.starts_with("--user-agent=")));
+        assert!(args_enabled.contains(&format!("--user-data-dir={}", dir.display())));
+        assert!(args_enabled.contains(&"--kiosk".to_string()));
+        assert!(args_enabled.contains(&"--remote-debugging-port=0".to_string()));
+        assert!(!args_enabled.iter().any(|a| a.starts_with("--user-agent=")));
+        assert!(!args_enabled.iter().any(|a| a.starts_with("--remote-allow-origins")));
         assert_eq!(
-            args.last().map(String::as_str),
+            args_enabled.last().map(String::as_str),
             Some("https://www.netflix.com")
         );
+
+        let args_disabled = build_chrome_args(StreamingApp::Netflix, &dir, false);
+        assert!(!args_disabled
+            .iter()
+            .any(|a| a.starts_with("--remote-debugging-port=")));
+        assert!(!args_disabled.iter().any(|a| a.starts_with("--user-agent=")));
     }
 
     #[test]
