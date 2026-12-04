@@ -1845,6 +1845,21 @@ export class SettingsView extends LitElement {
     const qrSrc = info
       ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(info.qrSvg)}`
       : "";
+    const hasPublicUrl = Boolean(info?.publicUrl);
+    const isConnecting = !hasPublicUrl && info?.tunnelStatus === "connecting";
+    const providerName =
+      info?.tunnelProvider === "cloudflare"
+        ? "Cloudflare"
+        : info?.tunnelProvider === "tailscale"
+          ? "Tailscale"
+          : info?.tunnelProvider === "custom"
+            ? "Custom"
+            : "Public";
+    const titleText = hasPublicUrl
+      ? `สแกนได้จากทุกเครือข่าย (Public URL · ${providerName})`
+      : isConnecting
+        ? "กำลังสร้าง Public URL... (สแกนผ่าน Wi-Fi ได้ทันที)"
+        : "สแกนเพื่อควบคุมผ่าน Wi-Fi เดียวกัน";
 
     return html`
       <div class="panel">
@@ -1855,8 +1870,11 @@ export class SettingsView extends LitElement {
               ${qrSrc ? html`<img src=${qrSrc} alt="QR Code สำหรับเชื่อมต่อรีโมท" />` : nothing}
             </div>
             <div class="remote-meta">
-              <div class="row-title">สแกนเพื่อควบคุมผ่าน Wi-Fi เดียวกัน</div>
+              <div class="row-title">${titleText}</div>
               <div class="remote-url">${info?.url ?? "กำลังเตรียมเซิร์ฟเวอร์รีโมท..."}</div>
+              ${hasPublicUrl && info
+                ? html`<div class="row-sub">LAN: http://${info.ip}:${info.port}/?t=${info.token}</div>`
+                : nothing}
               <div class="remote-token">${info?.token ?? "----------"}</div>
               <div class="row-sub">
                 ${this.remoteConnectedCount > 0

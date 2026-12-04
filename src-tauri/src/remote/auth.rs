@@ -3,7 +3,7 @@ use axum::http::{header, HeaderMap};
 use rand::rngs::OsRng;
 use rand::Rng;
 use std::hint::black_box;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
 /// Unambiguous uppercase/digit alphabet (32 symbols -> 5 bits per char, 50 bits for 10 chars).
 pub const TOKEN_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -36,12 +36,62 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     black_box(diff) == 0
 }
 
-/// Validates the HTTP `Host` header against expected local server hosts (DNS Rebinding protection).
+/// Parses `(scheme_lower, authority)` from a validated public URL (e.g. `https://tv.trycloudflare.com`).
+pub(crate) fn parse_public_origin(public_url: &str) -> Option<(String, String)> {
+    let trimmed = public_url.trim();
+    let (scheme, rest) = if trimmed.len() > 8 && trimmed[..8].eq_ignore_ascii_case("https://") {
+        ("https".to_string(), &trimmed[8..])
+    } else if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("http://") {
+        ("http".to_string(), &trimmed[7..])
+    } else {
+        return None;
+    };
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = rest[..auth_end].trim();
+    if authority.is_empty() {
+        return None;
+    }
+    Some((scheme, authority.to_string()))
+}
+
+/// Resolves the effective client IP for auth brute-force rate limiting.
+///
+/// Only trusts `CF-Connecting-IP` or `X-Forwarded-For` when a public tunnel is active
+/// AND the direct TCP peer is loopback (from local `cloudflared` / `tailscale` proxy).
+/// Direct LAN clients can never spoof these headers.
+pub fn client_ip_for_rate_limit(
+    peer_addr: SocketAddr,
+    headers: &HeaderMap,
+    has_public_tunnel: bool,
+) -> IpAddr {
+    if has_public_tunnel && peer_addr.ip().is_loopback() {
+        if let Some(cf_ip) = headers
+            .get("cf-connecting-ip")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<IpAddr>().ok())
+        {
+            return cf_ip;
+        }
+        if let Some(xff_ip) = headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(',').next())
+            .and_then(|s| s.trim().parse::<IpAddr>().ok())
+        {
+            return xff_ip;
+        }
+    }
+    peer_addr.ip()
+}
+
+/// Validates the HTTP `Host` header against expected local server hosts and optional active public tunnel host
+/// (DNS Rebinding protection).
 pub fn validate_host_header(
     headers: &HeaderMap,
     server_ip: &str,
     bind_addr: IpAddr,
     port: u16,
+    public_url: Option<&str>,
 ) -> bool {
     let Some(raw_host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
         return false;
@@ -51,20 +101,39 @@ pub fn validate_host_header(
         return false;
     }
 
-    allowed_host_authorities(server_ip, bind_addr, port)
+    if allowed_host_authorities(server_ip, bind_addr, port)
         .iter()
         .any(|allowed| host.eq_ignore_ascii_case(allowed))
+    {
+        return true;
+    }
+
+    if let Some((scheme, authority)) = public_url.and_then(parse_public_origin) {
+        if host.eq_ignore_ascii_case(&authority) {
+            return true;
+        }
+        if !authority.contains(':') {
+            let default_port = if scheme == "https" { 443 } else { 80 };
+            if host.eq_ignore_ascii_case(&format!("{authority}:{default_port}")) {
+                return true;
+            }
+        }
+    }
+
+    false
 }
 
 /// Validates the `Origin` header on WebSocket upgrades to mitigate Cross-Site WebSocket Hijacking (CSWSH).
 ///
 /// - If `Origin` is absent (non-browser clients), returns `true`.
-/// - If `Origin` is present (all browsers send it), it MUST strictly match `http://<allowed_host>`.
+/// - If `Origin` is present (all browsers send it), it MUST strictly match `http://<allowed_host>`
+///   or the exact active public tunnel origin (`https://<tunnel_host>`).
 pub fn validate_ws_origin(
     headers: &HeaderMap,
     server_ip: &str,
     bind_addr: IpAddr,
     port: u16,
+    public_url: Option<&str>,
 ) -> bool {
     let Some(origin_header) = headers.get(header::ORIGIN) else {
         return true;
@@ -77,9 +146,20 @@ pub fn validate_ws_origin(
         return false;
     }
 
-    allowed_host_authorities(server_ip, bind_addr, port)
+    if allowed_host_authorities(server_ip, bind_addr, port)
         .iter()
         .any(|authority| origin.eq_ignore_ascii_case(&format!("http://{authority}")))
+    {
+        return true;
+    }
+
+    if let Some((scheme, authority)) = public_url.and_then(parse_public_origin) {
+        if origin.eq_ignore_ascii_case(&format!("{scheme}://{authority}")) {
+            return true;
+        }
+    }
+
+    false
 }
 
 fn allowed_host_authorities(server_ip: &str, bind_addr: IpAddr, port: u16) -> Vec<String> {
@@ -144,7 +224,13 @@ mod tests {
 
         let mut ok_headers = HeaderMap::new();
         ok_headers.insert(header::HOST, HeaderValue::from_static("192.168.1.45:8765"));
-        assert!(validate_host_header(&ok_headers, "192.168.1.45", bind, 8765));
+        assert!(validate_host_header(
+            &ok_headers,
+            "192.168.1.45",
+            bind,
+            8765,
+            None
+        ));
 
         let mut local_headers = HeaderMap::new();
         local_headers.insert(header::HOST, HeaderValue::from_static("localhost:8765"));
@@ -152,7 +238,8 @@ mod tests {
             &local_headers,
             "192.168.1.45",
             bind,
-            8765
+            8765,
+            None
         ));
 
         let mut evil_headers = HeaderMap::new();
@@ -161,7 +248,8 @@ mod tests {
             &evil_headers,
             "192.168.1.45",
             bind,
-            8765
+            8765,
+            None
         ));
 
         let empty_headers = HeaderMap::new();
@@ -169,7 +257,36 @@ mod tests {
             &empty_headers,
             "192.168.1.45",
             bind,
-            8765
+            8765,
+            None
+        ));
+
+        // Public tunnel host allowed only when matching active public URL
+        let mut tunnel_headers = HeaderMap::new();
+        tunnel_headers.insert(
+            header::HOST,
+            HeaderValue::from_static("abc-123.trycloudflare.com"),
+        );
+        assert!(!validate_host_header(
+            &tunnel_headers,
+            "192.168.1.45",
+            bind,
+            8765,
+            None
+        ));
+        assert!(validate_host_header(
+            &tunnel_headers,
+            "192.168.1.45",
+            bind,
+            8765,
+            Some("https://abc-123.trycloudflare.com")
+        ));
+        assert!(!validate_host_header(
+            &evil_headers,
+            "192.168.1.45",
+            bind,
+            8765,
+            Some("https://abc-123.trycloudflare.com")
         ));
     }
 
@@ -179,7 +296,13 @@ mod tests {
 
         // No Origin header (native/non-browser client) -> allowed
         let no_origin = HeaderMap::new();
-        assert!(validate_ws_origin(&no_origin, "192.168.1.45", bind, 8765));
+        assert!(validate_ws_origin(
+            &no_origin,
+            "192.168.1.45",
+            bind,
+            8765,
+            None
+        ));
 
         // Exact matching LAN IP origin -> allowed
         let mut lan_origin = HeaderMap::new();
@@ -187,7 +310,13 @@ mod tests {
             header::ORIGIN,
             HeaderValue::from_static("http://192.168.1.45:8765"),
         );
-        assert!(validate_ws_origin(&lan_origin, "192.168.1.45", bind, 8765));
+        assert!(validate_ws_origin(
+            &lan_origin,
+            "192.168.1.45",
+            bind,
+            8765,
+            None
+        ));
 
         // Exact matching localhost origin -> allowed
         let mut local_origin = HeaderMap::new();
@@ -199,13 +328,20 @@ mod tests {
             &local_origin,
             "192.168.1.45",
             bind,
-            8765
+            8765,
+            None
         ));
 
         // Malicious cross-site origin -> blocked (CSWSH defense)
         let mut evil_origin = HeaderMap::new();
         evil_origin.insert(header::ORIGIN, HeaderValue::from_static("https://evil.example"));
-        assert!(!validate_ws_origin(&evil_origin, "192.168.1.45", bind, 8765));
+        assert!(!validate_ws_origin(
+            &evil_origin,
+            "192.168.1.45",
+            bind,
+            8765,
+            None
+        ));
 
         // Wrong port -> blocked
         let mut wrong_port = HeaderMap::new();
@@ -213,6 +349,67 @@ mod tests {
             header::ORIGIN,
             HeaderValue::from_static("http://192.168.1.45:9999"),
         );
-        assert!(!validate_ws_origin(&wrong_port, "192.168.1.45", bind, 8765));
+        assert!(!validate_ws_origin(
+            &wrong_port,
+            "192.168.1.45",
+            bind,
+            8765,
+            None
+        ));
+
+        // Public tunnel HTTPS origin allowed only when active public URL matches
+        let mut tunnel_origin = HeaderMap::new();
+        tunnel_origin.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://tv.tail123.ts.net"),
+        );
+        assert!(!validate_ws_origin(
+            &tunnel_origin,
+            "192.168.1.45",
+            bind,
+            8765,
+            None
+        ));
+        assert!(validate_ws_origin(
+            &tunnel_origin,
+            "192.168.1.45",
+            bind,
+            8765,
+            Some("https://tv.tail123.ts.net")
+        ));
+        assert!(!validate_ws_origin(
+            &evil_origin,
+            "192.168.1.45",
+            bind,
+            8765,
+            Some("https://tv.tail123.ts.net")
+        ));
+    }
+
+    #[test]
+    fn client_ip_for_rate_limit_trusts_forwarded_headers_only_from_loopback_tunnel() {
+        let mut headers = HeaderMap::new();
+        headers.insert("cf-connecting-ip", HeaderValue::from_static("203.0.113.10"));
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("198.51.100.7, 127.0.0.1"),
+        );
+
+        let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 54321);
+        let lan_peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 88)), 54321);
+
+        assert_eq!(
+            client_ip_for_rate_limit(loopback, &headers, true),
+            IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10))
+        );
+        assert_eq!(
+            client_ip_for_rate_limit(loopback, &headers, false),
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        );
+        // Non-loopback LAN client cannot spoof CF-Connecting-IP even when tunnel is active
+        assert_eq!(
+            client_ip_for_rate_limit(lan_peer, &headers, true),
+            IpAddr::V4(Ipv4Addr::new(192, 168, 1, 88))
+        );
     }
 }

@@ -15,6 +15,7 @@ import {
   onAudioStateChanged,
   onRemoteClientsChanged,
   onRemoteCommand,
+  onRemoteInfoChanged,
   onRemoteTextInput,
   onSettingsToggle,
   quitLauncher,
@@ -76,6 +77,7 @@ export class TvApp extends LitElement {
   private toastTimer: number | null = null;
   private unlistenAppState: UnlistenFn | null = null;
   private unlistenRemoteClients: UnlistenFn | null = null;
+  private unlistenRemoteInfo: UnlistenFn | null = null;
   private unlistenRemoteCommand: UnlistenFn | null = null;
   private unlistenAudioState: UnlistenFn | null = null;
   private unlistenSettingsToggle: UnlistenFn | null = null;
@@ -262,6 +264,8 @@ export class TvApp extends LitElement {
     this.unlistenAppState = null;
     this.unlistenRemoteClients?.();
     this.unlistenRemoteClients = null;
+    this.unlistenRemoteInfo?.();
+    this.unlistenRemoteInfo = null;
     this.unlistenRemoteCommand?.();
     this.unlistenRemoteCommand = null;
     this.unlistenAudioState?.();
@@ -302,6 +306,11 @@ export class TvApp extends LitElement {
       if (connectedCount > prev) {
         this.showToast("เชื่อมต่อรีโมทแล้ว");
       }
+    });
+
+    this.unlistenRemoteInfo = await onRemoteInfoChanged((info) => {
+      this.remoteInfo = info;
+      this.remoteConnectedCount = info.connectedCount;
     });
 
     this.unlistenRemoteCommand = await onRemoteCommand(({ action }) => {

@@ -105,6 +105,10 @@ export interface RemoteServerInfo {
   port: number;
   token: string;
   connectedCount: number;
+  publicUrl?: string | null;
+  localUrl?: string;
+  tunnelProvider?: "cloudflare" | "tailscale" | "custom" | null;
+  tunnelStatus?: "ready" | "connecting" | "disabled" | "unavailable";
 }
 
 export interface AppStateChangedPayload {

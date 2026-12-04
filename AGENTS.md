@@ -88,11 +88,12 @@ dssi-smart-tv/
         │   ├── chrome.rs           # Binary resolution, `0700` profile perms, kiosk flags, env sanitization
         │   ├── lock.rs             # `SingletonLock` validation & stale lock cleanup
         │   ├── music_service.rs    # DSSI Music Jukebox discovery, auto-start (`uvicorn`), `mpv` IPC pause/toggle & cleanup
-        │   ├── netflix_nav.rs      # Loopback-only (`127.0.0.1`) CDP injector สำหรับ `https://*.netflix.com/*`
+        │   ├── netflix_nav.rs      # Loopback-only (`127.0.0.1`) CDP injector สำหรับ `https://*.netflix.com/*` และ `https://*.youtube.com/*`
         │   ├── spawner.rs          # Centralized process spawner (dedicated process-lifetime OS thread สำหรับ Linux `PR_SET_PDEATHSIG`)
         │   ├── window.rs           # Cross-platform fullscreen focus restoration
         │   └── assets/
-        │       └── netflix_spatial_nav.js # สคริปต์ 2D Spatial Navigation, Modal Trap & Skip/Next สำหรับ Netflix
+        │       ├── netflix_spatial_nav.js   # สคริปต์ 2D Spatial Navigation, Modal Trap & Skip/Next สำหรับ Netflix
+        │       └── youtube_keyboard_lang.js # สคริปต์จำกัดภาษาแป้นพิมพ์ค้นหาของ YouTube TV ให้เหลือเฉพาะไทยและอังกฤษ (`th` / `en`)
         ├── audio/
         │   ├── mod.rs              # Public API, strict `sink_id`/`source_id` whitelist validation & command runner
         │   ├── types.rs            # `AudioSink`, `AudioStatus` (Output + Input), `classify_sink_short`, `classify_source_short`
@@ -110,8 +111,9 @@ dssi-smart-tv/
         └── remote/
             ├── mod.rs              # Public facade (`RemoteServer`, `RemoteBridge`, `TauriRemoteBridge`)
             ├── server.rs           # Axum HTTP + WebSocket server, security headers & graceful shutdown
+            ├── tunnel.rs           # Managed Public Tunnel supervisor (`cloudflared` / `tailscale funnel`)
             ├── protocol.rs         # Strict typed serde enums (`NavKey`, `LaunchAppId`, `MouseButton`, `ClientMessage`) + clamping
-            ├── auth.rs             # CSPRNG `OsRng` token, constant-time compare, Host/Origin validation
+            ├── auth.rs             # CSPRNG `OsRng` token, constant-time compare, Host/Origin validation (LAN + Public URL)
             ├── rate_limit.rs       # Per-IP HTTP 429 brute-force limiter & split discrete/pointer command throttles
             ├── qr.rs               # Offline SVG QR Code generator
             ├── input_router.rs     # Type-safe OS key & mouse synthesis (cached `libxdo`/`xdotool` / macOS `osascript` + CoreGraphics FFI)
@@ -133,27 +135,27 @@ dssi-smart-tv/
 1. **Single Active App Guarantee (`FR-2.1`):** เก็บสถานะโปรเซสเบราว์เซอร์ไว้ใน `AppLauncher` พร้อม `op_lock` ป้องกัน Race Condition และปิดโปรเซสเก่าให้จบก่อนเปิดแอปใหม่เสมอ (รวมถึงสลับระหว่าง Brave <-> Chrome)
 2. **Hybrid Browser Selection & Isolated `0700` Profiles (`FR-2.2`, `FR-2.3`, `FR-2.4`, `FR-2.5`):**
    - ใช้ `resolve_browser_for_app` เลือกเอนจิน:
-     - **YouTube:** ใช้ **Brave Browser** (`DSSI_BRAVE_BIN` -> `brave-browser` / `brave-browser-stable`) พร้อมโปรไฟล์แยก `brave-profile` (หรือ `DSSI_BRAVE_PROFILE_DIR`) เพื่อใช้ Brave Shields บล็อกโฆษณา และ **Fallback กลับไป Google Chrome อัตโนมัติ** หากไม่ได้ติดตั้ง Brave
+     - **YouTube:** ใช้ **Brave Browser** (`DSSI_BRAVE_BIN` -> `/opt/brave.com/brave/brave` บน Linux เพื่อเลี่ยง bash wrapper ที่ไม่ใช้ `exec` -> `brave-browser` / `brave-browser-stable`) พร้อมโปรไฟล์แยก `brave-profile` (หรือ `DSSI_BRAVE_PROFILE_DIR`) เพื่อใช้ Brave Shields บล็อกโฆษณา และ **Fallback กลับไป Google Chrome อัตโนมัติ** หากไม่ได้ติดตั้ง Brave
      - **Netflix & DSSI Music:** บังคับใช้ **Google Chrome** เสมอ (`DSSI_CHROME_BIN` -> `google-chrome-stable` / `google-chrome`) พร้อมโปรไฟล์แยก `chrome-profile` (หรือ `DSSI_CHROME_PROFILE_DIR`) เพื่อรักษา Widevine DRM และ CDP/Kiosk ให้เสถียร 100%
    - ทุกโปรไฟล์ต้องตั้งสิทธิ์ Unix `0o700` และตรวจสอบล้าง `SingletonLock` ที่ตายแล้วก่อนเปิดเสมอ
    - บน Linux (`#[cfg(target_os = "linux")]`) ให้แนบ `--password-store=basic` ใน `build_browser_args` เสมอ เพื่อป้องกัน `gnome-keyring-daemon` / `gcr-prompter` เด้งถามรหัสผ่านทับหน้าจอ Kiosk บนบัญชี auto-login หรือไม่มีรหัสผ่าน
 3. **App-Specific URLs, Flags & User-Agent (`FR-2.2`, `FR-2.3`, `FR-2.4`, `FR-2.5`):**
    - แนบเฉพาะ Low-Overhead Kiosk Flags ที่ปลอดภัย (`--disable-sync`, `--disable-default-apps`, `--no-pings`, `--disable-breakpad`) โดย**ห้ามปิด Hardware Video Decoding** และ**ห้ามใส่ flag ที่กระทบ Widevine CDM / EME DRM**
    - แนบ `--disable-background-networking` เฉพาะเมื่อรัน `BrowserKind::Chrome` เท่านั้น; **ห้ามแนบ `--disable-background-networking` เมื่อรัน `BrowserKind::Brave`** เพื่อให้ Brave Shields ดาวน์โหลดและอัปเดต Adblock Filter Lists สำหรับ YouTube ได้อัตโนมัติ
-   - **YouTube:** เปิด `https://www.youtube.com/tv` พร้อม Smart TV User-Agent (รันบน Brave เมื่อติดตั้งไว้ หรือ Chrome fallback)
+   - **YouTube:** เปิด `https://www.youtube.com/tv` พร้อม Smart TV User-Agent (รันบน Brave เมื่อติดตั้งไว้ หรือ Chrome fallback) แนบ `--lang=th`, ตั้งค่า `intl.accept_languages = "th-TH,th,en-US,en"` ใน `<profile_dir>/Default/Preferences` แบบ non-destructive และเปิด Loopback CDP (`--remote-debugging-port=0`, ห้ามเปิด `--remote-allow-origins`) เพื่อฉีด `youtube_keyboard_lang.js` เฉพาะ `https://*.youtube.com/*` จำกัดแป้นพิมพ์ค้นหาให้เหลือเฉพาะภาษาไทย (`th`) และอังกฤษ (`en`)
    - **Netflix:** เปิด `https://www.netflix.com` บน **Google Chrome** โดย **ไม่ปลอม UA** เพื่อรักษา Widevine DRM และเมื่อ `DSSI_NETFLIX_SPATIAL_NAV=true` ให้เปิด `--remote-debugging-port=0` (เฉพาะ Loopback `127.0.0.1` ผ่าน `DevToolsActivePort` ในโปรไฟล์ `0700` ห้ามเปิด `--remote-allow-origins`) เพื่อฉีด Spatial Navigation เฉพาะ `https://*.netflix.com/*` เท่านั้น
    - **DSSI Music (`music`):** เปิด `http://<LAN_IP>:<DSSI_MUSIC_PORT>/tv` บน **Google Chrome** (จาก `detect_local_ipv4()` ห้ามใช้ `127.0.0.1` เพื่อให้ QR Code บนจอทีวีสแกนจากมือถือได้จริง) หรือ `<DSSI_MUSIC_URL>/tv` (ต้องผ่านการ validate เฉพาะ `http://` / `https://` ป้องกัน scheme injection) โดย **ไม่ปลอม UA** และ **ไม่เปิด `--remote-debugging-port`**; ตรวจสุขภาพ `127.0.0.1:<PORT>/api/health` ก่อนและ auto-start `.venv/bin/uvicorn` เมื่อ `DSSI_MUSIC_AUTO_START=true` (พร้อม `sanitize_child_env`, `process_group(0)` และ `PR_SET_PDEATHSIG` ผ่าน `launcher::spawner::spawn_managed_child`) พร้อมสั่งพัก `mpv` / ปิด `uvicorn` ที่ spawn เองทันทีเมื่อออกจากแอปเพื่อกันเสียงตีกัน
 4. **Linux `PR_SET_PDEATHSIG` Thread-Lifetime Safety (`NFR-3`):**
    - โปรเซสลูกบน Linux ที่ตั้งค่า `PR_SET_PDEATHSIG` (`Chrome`, `uvicorn`, `systemd-inhibit`) **ต้อง** spawn ผ่าน `launcher::spawner::spawn_managed_child` (ซึ่งรันบน Dedicated Process-Lifetime OS Thread `dssi-proc-spawner`) เท่านั้น ห้ามเรียก `cmd.spawn()` พร้อม `PR_SET_PDEATHSIG` จาก Tokio `spawn_blocking` หรือ worker thread ชั่วคราวโดยตรง เพราะ Kernel จะผูก `PDEATHSIG` กับ `TID` ของเธรดผู้เรียกและส่ง `SIGTERM` ฆ่าโปรเซสลูกทันทีเมื่อเธรดนั้นหมดอายุ
-5. **Graceful Kill, WebKitGTK Background Suspension & Focus Restoration (`FR-2.6`):**
-   - เมื่อเปิด Chrome สำเร็จ ให้เรียก `hide_main_window_if_active` ซ่อนหน้าต่างหลัก (`window.hide()`) หลังหน่วงสั้นๆ (`WINDOW_HIDE_AFTER_LAUNCH_DELAY`) พร้อมตรวจ `generation` ทั้งก่อนและใน `run_on_main_thread` เพื่อหยุดการเรนเดอร์ WebKitGTK เบื้องหลัง (รวมถึงหยุด CSS animations / timers ฝั่ง Frontend เมื่อ `activeApp !== null || document.hidden`)
-   - เมื่อปิด Chrome หรือกด `F12` / `Alt+Home` / `Home` บนรีโมท (หรือสลับแอปไม่สำเร็จ) ให้ส่ง `SIGTERM` ก่อน (fallback `SIGKILL` ทั้ง Process Group) พร้อม Background Watcher คอย `wait()` ตรวจจับการปิดจากภายนอก และคืนหน้าต่างหลักผ่าน `focus_main_window` (`show()`, `unminimize()`, `set_fullscreen(true)`, `set_focus()`)
+5. **Graceful Kill, Background Suspension & Focus Restoration (`FR-2.6`):**
+   - เมื่อเปิดเบราว์เซอร์สำเร็จ: บน non-Linux (macOS) ให้เรียก `hide_main_window_if_active` ซ่อนหน้าต่างหลัก (`window.hide()`) หลังหน่วงสั้นๆ พร้อมตรวจ `generation`; ส่วน **บน Linux GTK/X11 (`#[cfg(target_os = "linux")]`) ห้ามเรียก `window.hide()` บน `"main"`** (ให้ `hide_main_window_if_active` เป็น no-op) เพื่อป้องกัน `tao` panic บน event loop แล้วพึ่งพาการหยุด CSS animations และ timers ฝั่ง Frontend เมื่อ `activeApp !== null || document.hidden` แทน
+   - เมื่อปิดเบราว์เซอร์หรือกด `F12` / `Alt+Home` / `Home` บนรีโมท (หรือสลับแอปไม่สำเร็จ) ให้ส่ง `SIGTERM` ไปยังทั้ง Process Group (`-pgid`) และ leader แล้วรอจนทั้ง leader และ process group จบก่อน fallback เป็น `SIGKILL -pgid` (ป้องกัน wrapper script ที่ไม่ใช้ `exec` ทิ้งไบนารีเบราว์เซอร์เป็น orphan `PPID=1`) พร้อม Background Watcher คอย `wait()` ตรวจจับการปิดจากภายนอก และคืน Focus ผ่าน `focus_main_window` โดยตรวจสอบ `is_visible()`, `is_minimized()`, `is_fullscreen()` ก่อน mutating เพื่อไม่เรียก `set_fullscreen` / `set_always_on_top` ซ้ำซ้อนบน Linux X11
 
 ### 3.3 Global Shortcuts & Keyboard Navigation
 1. **ห้ามดักปุ่ม `ESC` เป็น Global Shortcut เด็ดขาด (`FR-2.5`):** ลงทะเบียน Global Shortcut เฉพาะ `F12`, `Alt+Home` (กลับหน้าหลัก) และ `Alt+S` (สลับเปิด/ปิด Dual-Mode Settings) เท่านั้น
 2. **Local Shortcuts บนหน้า Home (`FR-1.5`, `FR-4.2`):** ปุ่ม `Q` / `Ctrl+Q`, `R` และ `S` ต้องทำงานเฉพาะผ่าน `SpatialNavController` เมื่อหน้าต่าง Launcher มี Focus เท่านั้น
 3. **10-Foot Spatial Navigation & Shadow DOM Safety (`FR-1.3`, `NFR-2`):** ทุก Lit Component ต้องใช้ `shadowResetStyles`, ห้ามใช้ Emoji ใน UI (ใช้เฉพาะ SVG `stroke-width: 1.8` โทน Monochrome) และแยก Navigation/Cursor logic ไว้ใน Reactive Controllers
-4. **OSD Passive HUD Focus Safety (`FR-3.4`):** ขณะแสดงแค่ Passive OSD HUD หน้าต่าง `"overlay"` ต้องตั้ง `set_ignore_cursor_events(true)` และ `set_focusable(false)` ห้ามเรียก `set_focus()` แย่งคีย์บอร์ดจาก Chrome และต้องเรียก `window.hide()` ทันทีเมื่อครบเวลาแสดงผล
+4. **OSD Passive HUD Focus & GTK Realization Safety (`FR-3.4`):** ขณะแสดงแค่ Passive OSD HUD หน้าต่าง `"overlay"` ต้องเรียก `show()` ให้ GTK realize หน้าต่างก่อนเรียก `set_ignore_cursor_events(true)` เสมอ (และห้ามเรียก `set_ignore_cursor_events(true)` เมื่อ `"overlay"` ยังไม่ถูกแสดง/เปิด เพื่อกัน `tao` `window.window().unwrap()` panic), ตั้ง `set_focusable(false)` ห้ามเรียก `set_focus()` แย่งคีย์บอร์ดจาก Chrome และเรียก `window.hide()` ทันทีเมื่อครบเวลาแสดงผล
 
 ### 3.4 High-Security Hardening Standards
 1. **Strict Tauri CSP & Least-Privilege Capabilities:**
@@ -162,7 +164,9 @@ dssi-smart-tv/
 2. **No `unsafeSVG` on Frontend:** ใน `remote-sheet.ts` และ `settings-view.ts` ให้เรนเดอร์ QR Code SVG ผ่าน `<img src="data:image/svg+xml;charset=utf-8,..." />` เท่านั้น ห้ามใช้ `unsafeSVG` ฉีด SVG ดิบลง DOM
 3. **Mobile Web Remote & WebSocket Security (`src-tauri/src/remote/`):**
    - สร้าง Session Token (10 ตัวอักษร) ด้วย `OsRng` (CSPRNG) และเปรียบเทียบด้วย `constant_time_eq` เท่านั้น
-   - ตรวจสอบ `Host` header (ป้องกัน DNS Rebinding) และ `Origin` header บน `/ws` (ป้องกัน CSWSH)
+   - ตรวจสอบ `Host` header (ป้องกัน DNS Rebinding โดยอนุญาตเฉพาะ LAN authorities และ Public URL ของ tunnel ที่กำลังใช้งาน) และ `Origin` header บน `/ws` (ป้องกัน CSWSH โดยอนุญาตเฉพาะ `http://<LAN>` หรือ origin ของ Public URL)
+   - เมื่อเปิด Public Tunnel และ peer เป็น loopback ให้ใช้ `CF-Connecting-IP` / `X-Forwarded-For` สำหรับ Per-IP Rate Limiter เท่านั้น (ห้ามเชื่อ header เหล่านี้จาก client บน LAN โดยตรง)
+   - ปิด tunnel subprocess (`cloudflared` / `tailscale`) ด้วย `SIGTERM -pgid` -> `SIGKILL -pgid` ใน `RemoteServer::shutdown()` เพื่อไม่ทิ้ง orphan (`NFR-3`)
    - แนบ Security Headers (`Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`) บน `GET /`
    - บังคับใช้ `max_message_size(1024)` / `max_frame_size(1024)`, Connection Cap (`DSSI_REMOTE_MAX_CLIENTS`), Per-IP HTTP `429` Brute-Force Rate Limiter, Per-Client Command Throttling แบบแยก Bucket (Discrete commands ≤ 20/sec และ Pointer stream `mouse_move`/`mouse_scroll` ≤ 90/sec), และ Smart Remote Routing ที่แยกคำสั่งเข้า `"overlay"` เมื่อ Quick Settings เปิดอยู่
 4. **Subprocess & Command Injection Prevention:**
@@ -200,12 +204,13 @@ dssi-smart-tv/
 - `toggle_settings() -> Result<(), String>`
 - `close_overlay_settings() -> Result<(), String>`
 - `get_remote_info() -> Result<RemoteServerInfo, String>`
-  - โครงสร้าง `RemoteServerInfo`: `{ url: String, qrSvg: String, ip: String, port: u16, token: String, connectedCount: usize }`
+  - โครงสร้าง `RemoteServerInfo`: `{ url: String, qrSvg: String, ip: String, port: u16, token: String, connectedCount: usize, publicUrl?: string | null, localUrl?: string, tunnelProvider?: "cloudflare" | "tailscale" | "custom" | null, tunnelStatus?: "ready" | "connecting" | "disabled" | "unavailable" }`
 - `regenerate_remote_token() -> Result<RemoteServerInfo, String>`
 - `quit_launcher() -> Result<(), String>`
 - **Events (`Backend -> Frontend`):**
   - `app-state-changed`: `{ activeApp: "youtube" | "netflix" | "music" | null }`
   - `remote-clients-changed`: `{ connectedCount: usize }`
+  - `remote-info-changed`: `RemoteServerInfo` (ส่งเมื่อ Public URL พร้อมใช้งานหรือเปลี่ยนสถานะเพื่ออัปเดต QR Code แบบเรียลไทม์)
   - `remote-command`: `{ action: "up" | "down" | "left" | "right" | "select" | "back" | "home" | "play_pause" }`
   - `audio-state-changed`: `AudioStatus`
   - `osd-hud`: `{ kind: "volume" | "mute" | "sink" | "remote" | "play_pause", volume: u8, muted: bool, label: string }`

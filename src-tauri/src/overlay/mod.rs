@@ -4,6 +4,7 @@ use crate::remote::protocol::{NavKey, RemoteCommandPayload, REMOTE_COMMAND_EVENT
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
 pub const OSD_HUD_EVENT: &str = "osd-hud";
@@ -51,6 +52,24 @@ pub enum NavRoute {
     OsKeystroke,
 }
 
+/// Returns `true` when closing quick settings needs to touch the `"overlay"` window.
+/// If the overlay was neither open nor displaying a passive HUD, skipping GTK window calls
+/// prevents `tao` `CursorIgnoreEvents` panics on an unrealized (`gdk::Window == None`) window.
+pub(crate) fn should_update_overlay_window_on_close(was_open: bool, hud_visible: bool) -> bool {
+    was_open || hud_visible
+}
+
+/// Returns `true` when `OverlayManager` thinks Quick Settings is open (`settings_open`), yet the
+/// `"overlay"` window failed to become visible or hold focus (e.g. trapped behind fullscreen kiosk WM).
+/// Auto-closing prevents remote D-Pad input from getting stranded inside an invisible settings menu.
+pub(crate) fn should_auto_close_unfocused_overlay(
+    settings_open: bool,
+    is_visible: bool,
+    is_focused: bool,
+) -> bool {
+    settings_open && (!is_visible || !is_focused)
+}
+
 /// Pure routing decision for Mobile Remote navigation commands across Home, Active App, and Overlay.
 pub fn decide_nav_target(
     active_app: Option<&str>,
@@ -80,6 +99,7 @@ pub fn decide_nav_target(
 
 struct OverlayInner {
     settings_open: bool,
+    open_generation: u64,
     hud_visible: bool,
     hud_generation: u64,
 }
@@ -95,11 +115,32 @@ impl Default for OverlayManager {
     }
 }
 
+fn notify_remote_state(app: &AppHandle) {
+    if let Some(remote) = app.try_state::<crate::remote::RemoteServer>() {
+        remote.notify_state_changed();
+    }
+}
+
+fn restore_active_app_focus(app: &AppHandle) {
+    let Some(pid) = app
+        .try_state::<AppLauncher>()
+        .and_then(|l| l.active_app_pid())
+    else {
+        return;
+    };
+
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(45));
+        crate::remote::input_router::ensure_app_window_focused(pid);
+    });
+}
+
 impl OverlayManager {
     pub fn new() -> Self {
         Self {
             inner: Arc::new(Mutex::new(OverlayInner {
                 settings_open: false,
+                open_generation: 0,
                 hud_visible: false,
                 hud_generation: 0,
             })),
@@ -135,10 +176,12 @@ impl OverlayManager {
                 };
                 if still_passive {
                     if let Some(win) = handle.get_webview_window("overlay") {
-                        let _ = win.set_ignore_cursor_events(true);
                         let _ = win.set_focusable(false);
                         let _ = win.set_always_on_top(true);
+                        // Show BEFORE `set_ignore_cursor_events(true)` so GTK realizes
+                        // `gdk::Window` before tao calls `window.window().unwrap()`.
                         let _ = win.show();
+                        let _ = win.set_ignore_cursor_events(true);
                     }
                 }
             });
@@ -170,6 +213,7 @@ impl OverlayManager {
                         if let Some(win) = main_handle.get_webview_window("overlay") {
                             let _ = win.hide();
                         }
+                        restore_active_app_focus(&main_handle);
                     }
                 });
             }
@@ -178,16 +222,19 @@ impl OverlayManager {
 
     /// Opens the Slide-Over Quick Settings Overlay on top of the active streaming app and grants it focus.
     pub fn open_quick_settings(&self, app: &AppHandle) {
-        {
+        let open_generation = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            guard.open_generation += 1;
             guard.settings_open = true;
-        }
+            guard.open_generation
+        };
 
         let _ = app.emit_to(
             "overlay",
             OVERLAY_SETTINGS_CHANGED_EVENT,
             OverlaySettingsChangedPayload { open: true },
         );
+        notify_remote_state(app);
 
         let handle = app.clone();
         let inner = Arc::clone(&self.inner);
@@ -199,12 +246,92 @@ impl OverlayManager {
             if should_open {
                 if let Some(win) = handle.get_webview_window("overlay") {
                     let _ = win.set_focusable(true);
-                    let _ = win.set_ignore_cursor_events(false);
                     let _ = win.set_always_on_top(true);
+                    if win.is_minimized().unwrap_or(false) {
+                        let _ = win.unminimize();
+                    }
+                    if !win.is_fullscreen().unwrap_or(false) {
+                        let _ = win.set_fullscreen(true);
+                    }
                     let _ = win.show();
+                    let _ = win.set_ignore_cursor_events(false);
                     let _ = win.set_focus();
                 }
             }
+        });
+
+        let verify_handle = app.clone();
+        let verify_manager = self.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(180));
+            {
+                let guard = verify_manager
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                if !guard.settings_open || guard.open_generation != open_generation {
+                    return;
+                }
+            }
+
+            let nudge_handle = verify_handle.clone();
+            let nudge_inner = Arc::clone(&verify_manager.inner);
+            let _ = verify_handle.run_on_main_thread(move || {
+                let guard = nudge_inner.lock().unwrap_or_else(|p| p.into_inner());
+                if !guard.settings_open || guard.open_generation != open_generation {
+                    return;
+                }
+                drop(guard);
+                if let Some(win) = nudge_handle.get_webview_window("overlay") {
+                    if !win.is_focused().unwrap_or(false) {
+                        let _ = win.set_always_on_top(true);
+                        let _ = win.set_focus();
+                    }
+                }
+            });
+
+            thread::sleep(Duration::from_millis(250));
+            {
+                let guard = verify_manager
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                if !guard.settings_open || guard.open_generation != open_generation {
+                    return;
+                }
+            }
+
+            let final_handle = verify_handle.clone();
+            let final_manager = verify_manager.clone();
+            let _ = verify_handle.run_on_main_thread(move || {
+                let still_open = {
+                    let guard = final_manager
+                        .inner
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    guard.settings_open && guard.open_generation == open_generation
+                };
+                if !still_open {
+                    return;
+                }
+
+                let (is_visible, is_focused) = final_handle
+                    .get_webview_window("overlay")
+                    .map(|win| {
+                        (
+                            win.is_visible().unwrap_or(false),
+                            win.is_focused().unwrap_or(false),
+                        )
+                    })
+                    .unwrap_or((false, false));
+
+                if should_auto_close_unfocused_overlay(true, is_visible, is_focused) {
+                    eprintln!(
+                        "[overlay] Quick Settings failed to gain visibility/focus above active app; closing to prevent stuck remote input."
+                    );
+                    final_manager.close_quick_settings(&final_handle);
+                }
+            });
         });
     }
 
@@ -213,6 +340,7 @@ impl OverlayManager {
         let (was_open, hud_visible) = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let prev = guard.settings_open;
+            guard.open_generation += 1;
             guard.settings_open = false;
             (prev, guard.hud_visible)
         };
@@ -223,6 +351,11 @@ impl OverlayManager {
                 OVERLAY_SETTINGS_CHANGED_EVENT,
                 OverlaySettingsChangedPayload { open: false },
             );
+            notify_remote_state(app);
+        }
+
+        if !should_update_overlay_window_on_close(was_open, hud_visible) {
+            return;
         }
 
         let handle = app.clone();
@@ -234,11 +367,16 @@ impl OverlayManager {
             };
             if !is_open {
                 if let Some(win) = handle.get_webview_window("overlay") {
-                    let _ = win.set_ignore_cursor_events(true);
+                    if win.is_visible().unwrap_or(false) {
+                        let _ = win.set_ignore_cursor_events(true);
+                    }
                     let _ = win.set_focusable(false);
                     if !is_hud && !hud_visible {
                         let _ = win.hide();
                     }
+                }
+                if was_open {
+                    restore_active_app_focus(&handle);
                 }
             }
         });
@@ -328,5 +466,23 @@ mod tests {
             decide_nav_target(None, false, NavKey::Select),
             NavRoute::Home
         );
+    }
+
+    #[test]
+    fn close_quick_settings_skips_unrealized_overlay_when_idle() {
+        assert!(!should_update_overlay_window_on_close(false, false));
+        assert!(should_update_overlay_window_on_close(true, false));
+        assert!(should_update_overlay_window_on_close(false, true));
+        assert!(should_update_overlay_window_on_close(true, true));
+    }
+
+    #[test]
+    fn auto_close_guard_triggers_only_when_overlay_is_open_and_unfocused_or_hidden() {
+        assert!(!should_auto_close_unfocused_overlay(false, false, false));
+        assert!(!should_auto_close_unfocused_overlay(false, true, false));
+        assert!(should_auto_close_unfocused_overlay(true, false, false));
+        assert!(should_auto_close_unfocused_overlay(true, true, false));
+        assert!(should_auto_close_unfocused_overlay(true, false, true));
+        assert!(!should_auto_close_unfocused_overlay(true, true, true));
     }
 }

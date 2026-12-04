@@ -4,20 +4,41 @@ use crate::remote::protocol::{clamp_mouse_delta, clamp_mouse_scroll, MouseButton
 ///
 /// Accepts ONLY the strictly typed `NavKey` enum — never arbitrary strings — eliminating
 /// any possibility of command or key-sequence injection into `libxdo`, `xdotool`, or `osascript`.
+#[allow(dead_code)]
 pub fn send_os_keystroke(key: NavKey) {
+    send_os_keystroke_to_pid(key, None);
+}
+
+/// Ensures the visible top-level window belonging to `target_pid` currently holds OS input focus.
+pub fn ensure_app_window_focused(target_pid: u32) {
     #[cfg(target_os = "linux")]
     {
-        send_os_keystroke_linux(key);
+        linux_xdo::ensure_pid_window_focused(target_pid);
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = target_pid;
+    }
+}
+
+/// Sends a synthetic OS-level keystroke, verifying/restoring X11 focus onto `target_pid` first
+/// on Linux when provided so Openbox cannot silently swallow navigation keys.
+pub fn send_os_keystroke_to_pid(key: NavKey, target_pid: Option<u32>) {
+    #[cfg(target_os = "linux")]
+    {
+        send_os_keystroke_linux(key, target_pid);
     }
 
     #[cfg(target_os = "macos")]
     {
+        let _ = target_pid;
         send_os_keystroke_macos(key);
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = key;
+        let _ = (key, target_pid);
     }
 }
 
@@ -141,6 +162,8 @@ mod linux_xdo {
         unsafe extern "C" fn(*const c_void, c_ulong, *const c_char, c_uint) -> c_int;
     type XdoMoveMouseRelFn = unsafe extern "C" fn(*const c_void, c_int, c_int) -> c_int;
     type XdoMouseBtnFn = unsafe extern "C" fn(*const c_void, c_ulong, c_int) -> c_int;
+    type XdoGetFocusedWindowFn = unsafe extern "C" fn(*const c_void, *mut c_ulong) -> c_int;
+    type XdoGetPidWindowFn = unsafe extern "C" fn(*const c_void, c_ulong) -> c_int;
 
     const CURRENT_WINDOW: c_ulong = 0;
     const CLICK_RELEASE_DELAY: Duration = Duration::from_millis(8);
@@ -153,6 +176,8 @@ mod linux_xdo {
         xdo_move_mouse_relative: XdoMoveMouseRelFn,
         xdo_mouse_down: XdoMouseBtnFn,
         xdo_mouse_up: XdoMouseBtnFn,
+        xdo_get_focused_window_sane: Option<XdoGetFocusedWindowFn>,
+        xdo_get_pid_window: Option<XdoGetPidWindowFn>,
     }
 
     // SAFETY: Function pointers and the loaded dynamic library handle are immutable after initialization.
@@ -179,6 +204,8 @@ mod linux_xdo {
                 let sym_move = libc::dlsym(handle, c"xdo_move_mouse_relative".as_ptr());
                 let sym_down = libc::dlsym(handle, c"xdo_mouse_down".as_ptr());
                 let sym_up = libc::dlsym(handle, c"xdo_mouse_up".as_ptr());
+                let sym_focused = libc::dlsym(handle, c"xdo_get_focused_window_sane".as_ptr());
+                let sym_pid_win = libc::dlsym(handle, c"xdo_get_pid_window".as_ptr());
 
                 if sym_new.is_null()
                     || sym_free.is_null()
@@ -203,6 +230,20 @@ mod linux_xdo {
                     ),
                     xdo_mouse_down: std::mem::transmute::<*mut c_void, XdoMouseBtnFn>(sym_down),
                     xdo_mouse_up: std::mem::transmute::<*mut c_void, XdoMouseBtnFn>(sym_up),
+                    xdo_get_focused_window_sane: if sym_focused.is_null() {
+                        None
+                    } else {
+                        Some(std::mem::transmute::<*mut c_void, XdoGetFocusedWindowFn>(
+                            sym_focused,
+                        ))
+                    },
+                    xdo_get_pid_window: if sym_pid_win.is_null() {
+                        None
+                    } else {
+                        Some(std::mem::transmute::<*mut c_void, XdoGetPidWindowFn>(
+                            sym_pid_win,
+                        ))
+                    },
                 })
             }
         }
@@ -253,10 +294,64 @@ mod linux_xdo {
         true
     }
 
-    pub fn send_keystroke(key: NavKey) {
+    /// Verifies in-process via cached libxdo that `target_pid` owns the focused X11 window;
+    /// if focus drifted elsewhere (e.g. Openbox after overlay hide), restores focus via `xdotool`.
+    pub fn ensure_pid_window_focused(target_pid: u32) {
+        let Ok(target_c_pid) = c_int::try_from(target_pid) else {
+            return;
+        };
+
+        let mut already_focused = false;
+        let _ = with_cached_xdo(|lib, xdo| {
+            let (Some(get_focused), Some(get_pid)) =
+                (lib.xdo_get_focused_window_sane, lib.xdo_get_pid_window)
+            else {
+                return 0;
+            };
+            let mut focused_win: c_ulong = 0;
+            let rc = unsafe { get_focused(xdo, &mut focused_win) };
+            if rc != 0 {
+                return 1;
+            }
+            if focused_win != 0 {
+                let focused_pid = unsafe { get_pid(xdo, focused_win) };
+                if focused_pid == target_c_pid {
+                    already_focused = true;
+                }
+            }
+            0
+        });
+
+        if already_focused {
+            return;
+        }
+
+        let pid_str = target_pid.to_string();
+        let mut cmd = std::process::Command::new("xdotool");
+        sanitize_child_env(&mut cmd);
+        let _ = cmd
+            .args([
+                "search",
+                "--onlyvisible",
+                "--pid",
+                &pid_str,
+                "windowactivate",
+                "--sync",
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+
+    pub fn send_keystroke_to_pid(key: NavKey, target_pid: Option<u32>) {
         let Some(x11_key) = map_linux_x11_key(key) else {
             return;
         };
+
+        if let Some(pid) = target_pid {
+            ensure_pid_window_focused(pid);
+        }
 
         let sent = CString::new(x11_key).ok().is_some_and(|c_key| {
             with_cached_xdo(|lib, xdo| unsafe {
@@ -345,8 +440,8 @@ mod linux_xdo {
 }
 
 #[cfg(target_os = "linux")]
-fn send_os_keystroke_linux(key: NavKey) {
-    linux_xdo::send_keystroke(key);
+fn send_os_keystroke_linux(key: NavKey, target_pid: Option<u32>) {
+    linux_xdo::send_keystroke_to_pid(key, target_pid);
 }
 
 #[cfg(target_os = "linux")]

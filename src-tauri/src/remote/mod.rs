@@ -4,11 +4,13 @@ pub mod protocol;
 pub mod qr;
 pub mod rate_limit;
 pub mod server;
+pub mod tunnel;
 
 pub use protocol::{
     clamp_mouse_delta, clamp_mouse_scroll, LaunchAppId, MouseButton, NavKey,
     RemoteClientsChangedPayload, RemoteCommandPayload, RemoteServerInfo, RemoteStateSnapshot,
     AUDIO_STATE_CHANGED_EVENT, REMOTE_CLIENTS_CHANGED_EVENT, REMOTE_COMMAND_EVENT,
+    REMOTE_INFO_CHANGED_EVENT,
 };
 pub use server::RemoteServer;
 
@@ -17,7 +19,7 @@ use crate::config::{DEFAULT_VOLUME_FALLBACK, VOLUME_DELTA_CLAMP};
 use crate::launcher::AppLauncher;
 use crate::overlay::{decide_nav_target, NavRoute, OsdHudKind, OsdHudPayload, OverlayManager};
 use input_router::{
-    send_os_keystroke, send_os_mouse_click, send_os_mouse_move, send_os_mouse_scroll,
+    send_os_keystroke_to_pid, send_os_mouse_click, send_os_mouse_move, send_os_mouse_scroll,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -37,6 +39,7 @@ pub trait RemoteBridge: Send + Sync + 'static {
     fn on_mouse_scroll(&self, dy: i16);
     fn on_settings_toggle(&self);
     fn on_text_input(&self, text: String);
+    fn on_remote_info_changed(&self, _info: RemoteServerInfo) {}
 }
 
 pub struct TauriRemoteBridge {
@@ -104,6 +107,7 @@ impl RemoteBridge for TauriRemoteBridge {
             active_app,
             volume,
             muted,
+            settings_open: self.overlay.is_settings_open(),
         }
     }
 
@@ -128,6 +132,10 @@ impl RemoteBridge for TauriRemoteBridge {
         }
     }
 
+    fn on_remote_info_changed(&self, info: RemoteServerInfo) {
+        let _ = self.app_handle.emit(REMOTE_INFO_CHANGED_EVENT, &info);
+    }
+
     fn on_nav(&self, key: NavKey) {
         let active_app = self.launcher.active_app_id();
         let overlay_open = self.overlay.is_settings_open();
@@ -141,7 +149,7 @@ impl RemoteBridge for TauriRemoteBridge {
             }
             NavRoute::MusicPlayPause => {
                 if !self.launcher.toggle_music_playback() {
-                    send_os_keystroke(key);
+                    send_os_keystroke_to_pid(key, self.launcher.active_app_pid());
                 }
                 let (volume, muted) = self.current_cached_audio();
                 self.overlay.show_hud(
@@ -155,7 +163,7 @@ impl RemoteBridge for TauriRemoteBridge {
                 );
             }
             NavRoute::OsKeystroke => {
-                send_os_keystroke(key);
+                send_os_keystroke_to_pid(key, self.launcher.active_app_pid());
                 if key == NavKey::PlayPause {
                     let (volume, muted) = self.current_cached_audio();
                     self.overlay.show_hud(

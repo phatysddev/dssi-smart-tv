@@ -11,9 +11,14 @@ use std::process::Command;
 pub const YOUTUBE_TV_USER_AGENT: &str =
     "Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.5) AppleWebKit/537.36 (KHTML, like Gecko) 85.0.4183.93/6.5 TV Safari/537.36";
 
+/// Preferred Accept-Languages preference written into `<profile_dir>/Default/Preferences`
+/// when launching YouTube TV so Thai and English are prioritized.
+pub const YOUTUBE_ACCEPT_LANGUAGES: &str = "th-TH,th,en-US,en";
+
 const APP_DATA_DIR_NAME: &str = "smarttv-launcher";
 const CHROME_PROFILE_DIR_NAME: &str = "chrome-profile";
 const BRAVE_PROFILE_DIR_NAME: &str = "brave-profile";
+pub const LINUX_BRAVE_DIRECT_BINARY: &str = "/opt/brave.com/brave/brave";
 
 /// Browser engine selected for launching a streaming app in Hybrid Browser mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,7 +61,7 @@ pub fn build_browser_args(
     app: StreamingApp,
     target_url: &str,
     user_data_dir: &Path,
-    enable_netflix_spatial_nav: bool,
+    enable_cdp: bool,
 ) -> Vec<String> {
     let mut args = vec![
         format!("--user-data-dir={}", user_data_dir.display()),
@@ -85,9 +90,13 @@ pub fn build_browser_args(
     match app {
         StreamingApp::Youtube => {
             args.push(format!("--user-agent={YOUTUBE_TV_USER_AGENT}"));
+            args.push("--lang=th".to_string());
+            if enable_cdp {
+                args.push("--remote-debugging-port=0".to_string());
+            }
         }
         StreamingApp::Netflix => {
-            if enable_netflix_spatial_nav {
+            if enable_cdp {
                 args.push("--remote-debugging-port=0".to_string());
             }
         }
@@ -98,6 +107,80 @@ pub fn build_browser_args(
 
     args.push(target_url.to_string());
     args
+}
+
+/// Non-destructively merges `intl.accept_languages = "th-TH,th,en-US,en"` into
+/// `<profile_dir>/Default/Preferences` while preserving all existing settings.
+/// Logs warnings on I/O or parse errors without aborting app launch.
+pub fn ensure_youtube_language_prefs(profile_dir: &Path) {
+    let default_dir = profile_dir.join("Default");
+    if let Err(err) = fs::create_dir_all(&default_dir) {
+        eprintln!(
+            "[launcher] Warning: failed to create Default profile directory '{}': {err}",
+            default_dir.display()
+        );
+        return;
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&default_dir, fs::Permissions::from_mode(0o700));
+    }
+
+    let prefs_path = default_dir.join("Preferences");
+    let mut root = match fs::read_to_string(&prefs_path) {
+        Ok(contents) if !contents.trim().is_empty() => {
+            match serde_json::from_str::<serde_json::Value>(&contents) {
+                Ok(serde_json::Value::Object(map)) => serde_json::Value::Object(map),
+                Ok(_) | Err(_) => {
+                    eprintln!(
+                        "[launcher] Warning: skipping non-object or corrupt Preferences at '{}'",
+                        prefs_path.display()
+                    );
+                    return;
+                }
+            }
+        }
+        Ok(_) | Err(_) => serde_json::json!({}),
+    };
+
+    let Some(root_obj) = root.as_object_mut() else {
+        return;
+    };
+    let intl_entry = root_obj
+        .entry("intl")
+        .or_insert_with(|| serde_json::json!({}));
+    if !intl_entry.is_object() {
+        *intl_entry = serde_json::json!({});
+    }
+    if let Some(intl_obj) = intl_entry.as_object_mut() {
+        let already_set = intl_obj
+            .get("accept_languages")
+            .and_then(serde_json::Value::as_str)
+            == Some(YOUTUBE_ACCEPT_LANGUAGES);
+        if already_set {
+            return;
+        }
+        intl_obj.insert(
+            "accept_languages".to_string(),
+            serde_json::Value::String(YOUTUBE_ACCEPT_LANGUAGES.to_string()),
+        );
+    }
+
+    match serde_json::to_string(&root) {
+        Ok(serialized) => {
+            if let Err(err) = fs::write(&prefs_path, serialized) {
+                eprintln!(
+                    "[launcher] Warning: failed to write browser Preferences '{}': {err}",
+                    prefs_path.display()
+                );
+            }
+        }
+        Err(err) => {
+            eprintln!("[launcher] Warning: failed to serialize browser Preferences: {err}");
+        }
+    }
 }
 
 /// Resolves the isolated browser profile directory (`chrome-profile` or `brave-profile` under
@@ -227,15 +310,14 @@ where
 
 /// Resolves Brave Browser binary (optional, used for YouTube ad-blocking):
 /// 1. Validated `DSSI_BRAVE_BIN` override (if configured)
-/// 2. macOS `/Applications/Brave Browser.app` (on macOS)
+/// 2. Direct OS binary:
+///    - Linux: `/opt/brave.com/brave/brave` (bypasses `/usr/bin/brave-browser` bash wrapper
+///      which omits `exec`, ensuring `child.id()`/`child.wait()` tracks Brave directly)
+///    - macOS: `/Applications/Brave Browser.app`
 /// 3. `brave-browser` or `brave-browser-stable` in `PATH`
 pub fn resolve_brave_binary(override_bin: Option<&Path>) -> Option<PathBuf> {
-    if let Some(custom_path) = override_bin {
-        return validate_executable_file(custom_path).ok();
-    }
-
     #[cfg(target_os = "macos")]
-    {
+    let direct_candidates = {
         let mut mac_candidates = vec![PathBuf::from(
             "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
         )];
@@ -245,16 +327,39 @@ pub fn resolve_brave_binary(override_bin: Option<&Path>) -> Option<PathBuf> {
                     .join("Applications/Brave Browser.app/Contents/MacOS/Brave Browser"),
             );
         }
-        for path in mac_candidates {
-            if validate_executable_file(&path).is_ok() {
-                return Some(path);
-            }
+        mac_candidates
+    };
+
+    #[cfg(target_os = "linux")]
+    let direct_candidates = vec![PathBuf::from(LINUX_BRAVE_DIRECT_BINARY)];
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let direct_candidates: Vec<PathBuf> = Vec::new();
+
+    resolve_brave_binary_with(override_bin, &direct_candidates, find_executable_in_path)
+}
+
+pub(crate) fn resolve_brave_binary_with<F>(
+    override_bin: Option<&Path>,
+    direct_candidates: &[PathBuf],
+    find_in_path: F,
+) -> Option<PathBuf>
+where
+    F: Fn(&str) -> Option<PathBuf>,
+{
+    if let Some(custom_path) = override_bin {
+        return validate_executable_file(custom_path).ok();
+    }
+
+    for path in direct_candidates {
+        if validate_executable_file(path).is_ok() {
+            return Some(path.clone());
         }
     }
 
     let candidates = ["brave-browser", "brave-browser-stable"];
     for bin in candidates {
-        if let Some(resolved) = find_executable_in_path(bin) {
+        if let Some(resolved) = find_in_path(bin) {
             return Some(resolved);
         }
     }
@@ -340,7 +445,9 @@ mod tests {
         assert!(args
             .iter()
             .any(|a| a.starts_with("--user-agent=") && a.contains("SMART-TV")));
-        assert!(!args.iter().any(|a| a.starts_with("--remote-debugging-port=")));
+        assert!(args.contains(&"--lang=th".to_string()));
+        assert!(args.contains(&"--remote-debugging-port=0".to_string()));
+        assert!(!args.iter().any(|a| a.starts_with("--remote-allow-origins")));
         assert_eq!(
             args.last().map(String::as_str),
             Some("https://www.youtube.com/tv")
@@ -375,7 +482,9 @@ mod tests {
         assert!(args
             .iter()
             .any(|a| a.starts_with("--user-agent=") && a.contains("SMART-TV")));
-        assert!(!args.iter().any(|a| a.starts_with("--remote-debugging-port=")));
+        assert!(args.contains(&"--lang=th".to_string()));
+        assert!(args.contains(&"--remote-debugging-port=0".to_string()));
+        assert!(!args.iter().any(|a| a.starts_with("--remote-allow-origins")));
         #[cfg(target_os = "linux")]
         assert!(args.contains(&"--password-store=basic".to_string()));
         assert_eq!(
@@ -399,6 +508,7 @@ mod tests {
         assert!(args_enabled.contains(&"--kiosk".to_string()));
         assert!(args_enabled.contains(&"--remote-debugging-port=0".to_string()));
         assert!(!args_enabled.iter().any(|a| a.starts_with("--user-agent=")));
+        assert!(!args_enabled.contains(&"--lang=th".to_string()));
         assert!(!args_enabled.iter().any(|a| a.starts_with("--remote-allow-origins")));
         assert_eq!(
             args_enabled.last().map(String::as_str),
@@ -437,6 +547,7 @@ mod tests {
         assert!(args.contains(&"--disable-session-crashed-bubble".to_string()));
         assert!(args.contains(&"--autoplay-policy=no-user-gesture-required".to_string()));
         assert!(!args.iter().any(|a| a.starts_with("--user-agent=")));
+        assert!(!args.contains(&"--lang=th".to_string()));
         assert!(!args.iter().any(|a| a.starts_with("--remote-debugging-port=")));
         assert!(!args.iter().any(|a| a.starts_with("--remote-allow-origins")));
         assert_eq!(args.last().map(String::as_str), Some(lan_url));
@@ -664,5 +775,99 @@ mod tests {
         assert_eq!(brave_mode, 0o700);
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_brave_binary_prefers_override_then_direct_binary_then_path_fallback() {
+        assert_eq!(LINUX_BRAVE_DIRECT_BINARY, "/opt/brave.com/brave/brave");
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = env::temp_dir().join(format!("dssi_brave_resolve_{nanos}"));
+        fs::create_dir_all(&base).unwrap();
+
+        let override_bin = base.join("override-brave");
+        let direct_bin = base.join("direct-brave");
+        let path_bin = base.join("path-brave");
+        for bin in [&override_bin, &direct_bin, &path_bin] {
+            fs::write(bin, b"#!/bin/sh\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(bin, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+
+        // 1. DSSI_BRAVE_BIN override wins over direct candidate and PATH
+        let resolved_override = resolve_brave_binary_with(
+            Some(&override_bin),
+            std::slice::from_ref(&direct_bin),
+            |_| Some(path_bin.clone()),
+        );
+        assert_eq!(resolved_override, Some(override_bin.clone()));
+
+        // 2. Direct binary wins over PATH wrapper
+        let resolved_direct = resolve_brave_binary_with(
+            None,
+            std::slice::from_ref(&direct_bin),
+            |_| Some(path_bin.clone()),
+        );
+        assert_eq!(resolved_direct, Some(direct_bin.clone()));
+
+        // 3. Missing direct binary falls back to PATH (`brave-browser` / `brave-browser-stable`)
+        let missing_direct = base.join("missing-direct-brave");
+        let resolved_path = resolve_brave_binary_with(
+            None,
+            std::slice::from_ref(&missing_direct),
+            |name| {
+                if name == "brave-browser-stable" {
+                    Some(path_bin.clone())
+                } else {
+                    None
+                }
+            },
+        );
+        assert_eq!(resolved_path, Some(path_bin.clone()));
+
+        // 4. Missing direct binary and missing PATH returns None
+        let resolved_none = resolve_brave_binary_with(None, &[missing_direct], |_| None);
+        assert_eq!(resolved_none, None);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ensure_youtube_language_prefs_merges_accept_languages_preserving_existing_prefs() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let profile = env::temp_dir().join(format!("dssi_yt_prefs_{nanos}"));
+        let default_dir = profile.join("Default");
+        fs::create_dir_all(&default_dir).unwrap();
+
+        let prefs_path = default_dir.join("Preferences");
+        fs::write(
+            &prefs_path,
+            r#"{"brave":{"shields_enabled":true},"intl":{"selected_languages":"en-US"}}"#,
+        )
+        .unwrap();
+
+        ensure_youtube_language_prefs(&profile);
+
+        let updated: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&prefs_path).unwrap()).unwrap();
+        assert_eq!(updated["brave"]["shields_enabled"], true);
+        assert_eq!(updated["intl"]["selected_languages"], "en-US");
+        assert_eq!(updated["intl"]["accept_languages"], YOUTUBE_ACCEPT_LANGUAGES);
+
+        // Corrupt JSON must be left untouched rather than wiped.
+        fs::write(&prefs_path, "{corrupt json").unwrap();
+        ensure_youtube_language_prefs(&profile);
+        assert_eq!(fs::read_to_string(&prefs_path).unwrap(), "{corrupt json");
+
+        let _ = fs::remove_dir_all(&profile);
     }
 }

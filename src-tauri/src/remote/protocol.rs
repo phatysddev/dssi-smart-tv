@@ -2,6 +2,7 @@ use crate::config::{MOUSE_MOVE_DELTA_CLAMP, MOUSE_SCROLL_DELTA_CLAMP};
 use serde::{Deserialize, Serialize};
 
 pub const REMOTE_CLIENTS_CHANGED_EVENT: &str = "remote-clients-changed";
+pub const REMOTE_INFO_CHANGED_EVENT: &str = "remote-info-changed";
 pub const REMOTE_COMMAND_EVENT: &str = "remote-command";
 pub const AUDIO_STATE_CHANGED_EVENT: &str = "audio-state-changed";
 
@@ -108,6 +109,10 @@ pub struct RemoteServerInfo {
     pub port: u16,
     pub token: String,
     pub connected_count: usize,
+    pub public_url: Option<String>,
+    pub local_url: String,
+    pub tunnel_provider: Option<String>,
+    pub tunnel_status: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -128,6 +133,8 @@ pub struct RemoteStateSnapshot {
     pub active_app: Option<String>,
     pub volume: u8,
     pub muted: bool,
+    #[serde(default)]
+    pub settings_open: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -138,6 +145,7 @@ pub struct RemoteStateMessage {
     pub active_app: Option<String>,
     pub volume: u8,
     pub muted: bool,
+    pub settings_open: bool,
     pub connected_count: usize,
 }
 

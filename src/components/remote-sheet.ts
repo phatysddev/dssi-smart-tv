@@ -149,15 +149,24 @@ export class RemoteSheet extends LitElement {
 
       .qr-address {
         margin-top: 16px;
+        max-width: 100%;
         font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
         font-size: 12px;
         color: var(--text-3);
         letter-spacing: 0.02em;
+        line-height: 1.45;
+        overflow-wrap: anywhere;
       }
 
       .qr-address strong {
         color: var(--text-2);
         font-weight: 500;
+      }
+
+      .qr-sub-address {
+        margin-top: 4px;
+        font-size: 11px;
+        color: var(--text-3);
       }
 
       .qr-actions {
@@ -217,10 +226,37 @@ export class RemoteSheet extends LitElement {
     this.dispatchEvent(new CustomEvent("remote-close", { bubbles: true, composed: true }));
   }
 
+  private providerLabel(provider: RemoteServerInfo["tunnelProvider"]): string {
+    switch (provider) {
+      case "cloudflare":
+        return "Cloudflare";
+      case "tailscale":
+        return "Tailscale";
+      case "custom":
+        return "Custom";
+      default:
+        return "Public";
+    }
+  }
+
   render() {
     const count = this.connectedCount;
     const online = count > 0;
-    const statusText = online ? `เชื่อมต่อแล้ว ${count} เครื่อง` : "รอการเชื่อมต่อ";
+    const hasPublicUrl = Boolean(this.info?.publicUrl);
+    const isConnectingTunnel = !hasPublicUrl && this.info?.tunnelStatus === "connecting";
+    const statusText = online
+      ? `เชื่อมต่อแล้ว ${count} เครื่อง`
+      : hasPublicUrl
+        ? `Public URL · ${this.providerLabel(this.info?.tunnelProvider)}`
+        : isConnectingTunnel
+          ? "กำลังสร้าง Public URL..."
+          : "รอการเชื่อมต่อ";
+    const descText = hasPublicUrl
+      ? "สแกนด้วยกล้องสมาร์ทโฟนได้จากทุกเครือข่าย"
+      : isConnectingTunnel
+        ? "สแกนผ่าน Wi-Fi ได้ทันที (กำลังเชื่อมต่อ Public URL)"
+        : "สแกนด้วยกล้องสมาร์ทโฟนในวง Wi-Fi เดียวกัน";
+    const publicHost = this.info?.publicUrl?.replace(/^https?:\/\//i, "") ?? "";
     const qrDataUri = svgToSafeDataUri(this.info?.qrSvg);
 
     return html`
@@ -231,13 +267,13 @@ export class RemoteSheet extends LitElement {
         aria-label="Mobile Remote"
         @click=${(e: Event) => e.stopPropagation()}
       >
-        <div class="qr-status ${online ? "is-online" : ""}">
+        <div class="qr-status ${online || hasPublicUrl ? "is-online" : ""}">
           <span class="qr-status-dot"></span>
           <span>${statusText}</span>
         </div>
 
         <h2 class="qr-title">รีโมทบนมือถือ</h2>
-        <p class="qr-desc">สแกนด้วยกล้องสมาร์ทโฟนในวง Wi-Fi เดียวกัน</p>
+        <p class="qr-desc">${descText}</p>
 
         <div class="qr-box">
           ${qrDataUri
@@ -252,7 +288,12 @@ export class RemoteSheet extends LitElement {
 
         <div class="qr-address">
           ${this.info
-            ? html`<strong>${this.info.ip}:${this.info.port}</strong> · <span>${this.info.token}</span>`
+            ? hasPublicUrl
+              ? html`
+                  <div><strong>${publicHost}</strong> · <span>${this.info.token}</span></div>
+                  <div class="qr-sub-address">LAN: ${this.info.ip}:${this.info.port}</div>
+                `
+              : html`<strong>${this.info.ip}:${this.info.port}</strong> · <span>${this.info.token}</span>`
             : html`<span>กำลังเริ่มต้นเซิร์ฟเวอร์...</span>`}
         </div>
 

@@ -413,6 +413,12 @@
       border-color: var(--border-strong);
     }
 
+    .key-btn.is-active {
+      background: rgba(245, 245, 247, 0.18);
+      border-color: rgba(245, 245, 247, 0.45);
+      color: #ffffff;
+    }
+
     /* Unified Volume Capsule */
     .vol-capsule {
       display: grid;
@@ -808,6 +814,7 @@
         connected: false,
         rejected: false,
         activeApp: null,
+        settingsOpen: false,
         volume: null,
         muted: false,
         padMode: "dpad",
@@ -863,6 +870,8 @@
           nowContext.textContent = "เซสชันหมดอายุ";
         } else if (!state.connected) {
           nowContext.textContent = "กำลังเชื่อมต่อ";
+        } else if (state.settingsOpen) {
+          nowContext.textContent = "ตั้งค่า";
         } else if (state.activeApp === "youtube") {
           nowContext.textContent = "YouTube";
         } else if (state.activeApp === "netflix") {
@@ -872,6 +881,9 @@
         } else {
           nowContext.textContent = "หน้าหลัก";
         }
+
+        btnSettings.classList.toggle("is-active", state.settingsOpen);
+        btnSettings.setAttribute("aria-pressed", String(state.settingsOpen));
 
         if (state.muted) {
           volReadout.textContent = "ปิดเสียง";
@@ -962,6 +974,7 @@
             state.connected = true;
             state.rejected = false;
             state.activeApp = msg.activeApp ?? null;
+            if (typeof msg.settingsOpen === "boolean") state.settingsOpen = msg.settingsOpen;
             if (typeof msg.volume === "number") state.volume = msg.volume;
             if (typeof msg.muted === "boolean") state.muted = msg.muted;
             render();

@@ -17,6 +17,10 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 /// Embedded 10-foot Spatial Navigation engine injected strictly into `https://*.netflix.com/*`.
 pub const NETFLIX_SPATIAL_NAV_JS: &str = include_str!("assets/netflix_spatial_nav.js");
 
+/// Embedded YouTube TV search-keyboard language restrictor (Thai + English only)
+/// injected strictly into `https://*.youtube.com/*`.
+pub const YOUTUBE_KEYBOARD_LANG_JS: &str = include_str!("assets/youtube_keyboard_lang.js");
+
 /// Filename written by Chrome inside `--user-data-dir` when `--remote-debugging-port=0` is passed.
 pub const DEVTOOLS_ACTIVE_PORT_FILE: &str = "DevToolsActivePort";
 
@@ -89,8 +93,7 @@ pub fn build_loopback_cdp_url(port: u16, ws_path: &str) -> Option<String> {
     Some(format!("ws://{CDP_LOOPBACK_HOST}:{port}{ws_path}"))
 }
 
-/// Returns `true` strictly for `https://netflix.com` or `https://<subdomain>.netflix.com` URLs.
-pub fn is_netflix_url(url: &str) -> bool {
+fn is_https_domain(url: &str, root_domain: &str) -> bool {
     let trimmed = url.trim();
     let Some(rest) = trimmed.strip_prefix("https://") else {
         return false;
@@ -100,25 +103,41 @@ pub fn is_netflix_url(url: &str) -> bool {
         return false;
     }
     let host = authority.split(':').next().unwrap_or("").to_ascii_lowercase();
-    host == "netflix.com" || (host.ends_with(".netflix.com") && host.len() > ".netflix.com".len())
+    host == root_domain
+        || (host.len() > root_domain.len() + 1
+            && host.ends_with(root_domain)
+            && host.as_bytes()[host.len() - root_domain.len() - 1] == b'.')
+}
+
+/// Returns `true` strictly for `https://netflix.com` or `https://<subdomain>.netflix.com` URLs.
+pub fn is_netflix_url(url: &str) -> bool {
+    is_https_domain(url, "netflix.com")
+}
+
+/// Returns `true` strictly for `https://youtube.com` or `https://<subdomain>.youtube.com` URLs.
+pub fn is_youtube_url(url: &str) -> bool {
+    is_https_domain(url, "youtube.com")
 }
 
 /// Returns `true` for page targets we should attach to so `Page.addScriptToEvaluateOnNewDocument`
-/// is registered before or during navigation to Netflix (initial blank tab or Netflix origin).
-pub fn should_attach_target_url(url: &str) -> bool {
+/// is registered before or during navigation to a matched origin (initial blank tab or matching origin).
+fn should_attach_url_for(url: &str, url_matcher: fn(&str) -> bool) -> bool {
     let trimmed = url.trim();
-    trimmed.is_empty() || trimmed == "about:blank" || is_netflix_url(trimmed)
+    trimmed.is_empty() || trimmed == "about:blank" || url_matcher(trimmed)
 }
 
-/// Starts a background loopback CDP worker that waits for `<profile_dir>/DevToolsActivePort`,
-/// connects strictly over `127.0.0.1`, and injects the 10-foot Spatial Navigation engine into
-/// `https://*.netflix.com/*` pages without modifying User-Agent or Widevine DRM.
-pub fn start_netflix_cdp_session(profile_dir: PathBuf) -> NetflixNavSession {
+fn start_cdp_session(
+    thread_name: &str,
+    log_tag: &'static str,
+    profile_dir: PathBuf,
+    url_matcher: fn(&str) -> bool,
+    script_source: &'static str,
+) -> NetflixNavSession {
     let cancel = Arc::new(AtomicBool::new(false));
     let cancel_worker = Arc::clone(&cancel);
 
     let _ = thread::Builder::new()
-        .name("dssi-netflix-cdp".to_string())
+        .name(thread_name.to_string())
         .spawn(move || {
             let runtime = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -126,20 +145,51 @@ pub fn start_netflix_cdp_session(profile_dir: PathBuf) -> NetflixNavSession {
             {
                 Ok(rt) => rt,
                 Err(err) => {
-                    eprintln!("[netflix-nav] Failed to create tokio runtime: {err}");
+                    eprintln!("[{log_tag}] Failed to create tokio runtime: {err}");
                     return;
                 }
             };
 
             runtime.block_on(async move {
-                run_cdp_injector_loop(profile_dir, cancel_worker).await;
+                run_cdp_injector_loop(profile_dir, cancel_worker, url_matcher, script_source).await;
             });
         });
 
     NetflixNavSession { cancel }
 }
 
-async fn run_cdp_injector_loop(profile_dir: PathBuf, cancel: Arc<AtomicBool>) {
+/// Starts a background loopback CDP worker that waits for `<profile_dir>/DevToolsActivePort`,
+/// connects strictly over `127.0.0.1`, and injects the 10-foot Spatial Navigation engine into
+/// `https://*.netflix.com/*` pages without modifying User-Agent or Widevine DRM.
+pub fn start_netflix_cdp_session(profile_dir: PathBuf) -> NetflixNavSession {
+    start_cdp_session(
+        "dssi-netflix-cdp",
+        "netflix-nav",
+        profile_dir,
+        is_netflix_url,
+        NETFLIX_SPATIAL_NAV_JS,
+    )
+}
+
+/// Starts a background loopback CDP worker that waits for `<profile_dir>/DevToolsActivePort`,
+/// connects strictly over `127.0.0.1`, and injects the Thai/English keyboard language guard into
+/// `https://*.youtube.com/*` pages.
+pub fn start_youtube_keyboard_cdp_session(profile_dir: PathBuf) -> NetflixNavSession {
+    start_cdp_session(
+        "dssi-youtube-cdp",
+        "youtube-nav",
+        profile_dir,
+        is_youtube_url,
+        YOUTUBE_KEYBOARD_LANG_JS,
+    )
+}
+
+async fn run_cdp_injector_loop(
+    profile_dir: PathBuf,
+    cancel: Arc<AtomicBool>,
+    url_matcher: fn(&str) -> bool,
+    script_source: &'static str,
+) {
     let Some(ws_url) = wait_for_devtools_ws_url(&profile_dir, &cancel).await else {
         return;
     };
@@ -193,7 +243,7 @@ async fn run_cdp_injector_loop(profile_dir: PathBuf, cancel: Arc<AtomicBool>) {
     let mut attach_requested: HashSet<String> = HashSet::new();
     let mut target_to_session: HashMap<String, String> = HashMap::new();
     let mut injected_new_doc: HashSet<String> = HashSet::new();
-    let mut evaluated_netflix: HashSet<String> = HashSet::new();
+    let mut evaluated_targets: HashSet<String> = HashSet::new();
 
     while !cancel.load(Ordering::Relaxed) {
         let next_msg = timeout(Duration::from_millis(250), stream.next()).await;
@@ -221,7 +271,7 @@ async fn run_cdp_injector_loop(profile_dir: PathBuf, cancel: Arc<AtomicBool>) {
 
                         if target_type == "page"
                             && !target_id.is_empty()
-                            && should_attach_target_url(url)
+                            && should_attach_url_for(url, url_matcher)
                             && attach_requested.insert(target_id.to_string())
                         {
                             let _ = send_cdp_command(
@@ -266,7 +316,7 @@ async fn run_cdp_injector_loop(profile_dir: PathBuf, cancel: Arc<AtomicBool>) {
                     continue;
                 }
 
-                if !should_attach_target_url(url) {
+                if !should_attach_url_for(url, url_matcher) {
                     let _ = send_cdp_command(
                         &mut sink,
                         &mut next_id,
@@ -291,19 +341,19 @@ async fn run_cdp_injector_loop(profile_dir: PathBuf, cancel: Arc<AtomicBool>) {
                         &mut next_id,
                         Some(session_id),
                         "Page.addScriptToEvaluateOnNewDocument",
-                        json!({ "source": NETFLIX_SPATIAL_NAV_JS }),
+                        json!({ "source": script_source }),
                     )
                     .await;
                 }
 
-                if is_netflix_url(url) && evaluated_netflix.insert(session_id.to_string()) {
+                if url_matcher(url) && evaluated_targets.insert(session_id.to_string()) {
                     let _ = send_cdp_command(
                         &mut sink,
                         &mut next_id,
                         Some(session_id),
                         "Runtime.evaluate",
                         json!({
-                            "expression": NETFLIX_SPATIAL_NAV_JS,
+                            "expression": script_source,
                             "awaitPromise": false,
                             "returnByValue": false
                         }),
@@ -329,7 +379,7 @@ async fn run_cdp_injector_loop(profile_dir: PathBuf, cancel: Arc<AtomicBool>) {
                     continue;
                 }
 
-                if !should_attach_target_url(url) {
+                if !should_attach_url_for(url, url_matcher) {
                     if let Some(session_id) = target_to_session.remove(target_id) {
                         let _ = send_cdp_command(
                             &mut sink,
@@ -344,14 +394,14 @@ async fn run_cdp_injector_loop(profile_dir: PathBuf, cancel: Arc<AtomicBool>) {
                 }
 
                 if let Some(session_id) = target_to_session.get(target_id).cloned() {
-                    if is_netflix_url(url) && evaluated_netflix.insert(session_id.clone()) {
+                    if url_matcher(url) && evaluated_targets.insert(session_id.clone()) {
                         let _ = send_cdp_command(
                             &mut sink,
                             &mut next_id,
                             Some(&session_id),
                             "Runtime.evaluate",
                             json!({
-                                "expression": NETFLIX_SPATIAL_NAV_JS,
+                                "expression": script_source,
                                 "awaitPromise": false,
                                 "returnByValue": false
                             }),
@@ -372,7 +422,7 @@ async fn run_cdp_injector_loop(profile_dir: PathBuf, cancel: Arc<AtomicBool>) {
             "Target.detachedFromTarget" => {
                 if let Some(sid) = params.get("sessionId").and_then(Value::as_str) {
                     injected_new_doc.remove(sid);
-                    evaluated_netflix.remove(sid);
+                    evaluated_targets.remove(sid);
                     target_to_session.retain(|_, v| v != sid);
                 }
             }
@@ -480,10 +530,10 @@ mod tests {
         assert!(!is_netflix_url("https://www.youtube.com/tv"));
 
         // Initial tab attachment permits empty/about:blank and Netflix only
-        assert!(should_attach_target_url(""));
-        assert!(should_attach_target_url("about:blank"));
-        assert!(should_attach_target_url("https://www.netflix.com/browse"));
-        assert!(!should_attach_target_url("https://www.youtube.com/tv"));
+        assert!(should_attach_url_for("", is_netflix_url));
+        assert!(should_attach_url_for("about:blank", is_netflix_url));
+        assert!(should_attach_url_for("https://www.netflix.com/browse", is_netflix_url));
+        assert!(!should_attach_url_for("https://www.youtube.com/tv", is_netflix_url));
     }
 
     #[test]
@@ -500,18 +550,63 @@ mod tests {
         assert!(NETFLIX_SPATIAL_NAV_JS.contains("handlePrev"));
     }
 
-    #[tokio::test]
-    async fn cdp_injector_attaches_over_loopback_and_injects_only_into_netflix_targets() {
+    #[test]
+    fn youtube_url_matcher_strictly_scopes_to_https_youtube_domains() {
+        assert!(is_youtube_url("https://www.youtube.com/tv"));
+        assert!(is_youtube_url("https://youtube.com/tv"));
+        assert!(is_youtube_url("https://m.youtube.com/results?search_query=test"));
+
+        assert!(!is_youtube_url("http://www.youtube.com/tv"));
+        assert!(!is_youtube_url("https://youtube.com.evil.test/tv"));
+        assert!(!is_youtube_url("https://evilyoutube.com/tv"));
+        assert!(!is_youtube_url("https://user@www.youtube.com/tv"));
+        assert!(!is_youtube_url("https://www.netflix.com/browse"));
+
+        assert!(should_attach_url_for("", is_youtube_url));
+        assert!(should_attach_url_for("about:blank", is_youtube_url));
+        assert!(should_attach_url_for("https://www.youtube.com/tv", is_youtube_url));
+        assert!(!should_attach_url_for("https://www.netflix.com/browse", is_youtube_url));
+    }
+
+    #[test]
+    fn youtube_keyboard_lang_script_includes_required_invariants() {
+        assert!(YOUTUBE_KEYBOARD_LANG_JS.contains("__dssiYoutubeKeyboardLangInstalled"));
+        assert!(YOUTUBE_KEYBOARD_LANG_JS.contains("youtube\\.com"));
+        assert!(YOUTUBE_KEYBOARD_LANG_JS.contains("search-menu-languages-key"));
+        assert!(YOUTUBE_KEYBOARD_LANG_JS.contains("DssiFilteredMap"));
+        assert!(YOUTUBE_KEYBOARD_LANG_JS.contains("\"th\""));
+        assert!(YOUTUBE_KEYBOARD_LANG_JS.contains("\"en\""));
+        assert!(YOUTUBE_KEYBOARD_LANG_JS.contains("th-TH"));
+        assert!(YOUTUBE_KEYBOARD_LANG_JS.contains("MutationObserver"));
+    }
+
+    async fn assert_cdp_injector_scopes_to_target(
+        allowed_target_id: &'static str,
+        allowed_target_url: &'static str,
+        start_fn: fn(PathBuf) -> NetflixNavSession,
+    ) {
         type RecordedCalls = Arc<Mutex<Vec<(Option<String>, String)>>>;
 
         let recorded_methods: RecordedCalls = Arc::new(Mutex::new(Vec::new()));
         let recorded_for_srv = Arc::clone(&recorded_methods);
 
-        async fn mock_cdp_ws(ws: WebSocketUpgrade, recorded: RecordedCalls) -> impl IntoResponse {
-            ws.on_upgrade(move |socket| handle_mock_cdp(socket, recorded))
+        async fn mock_cdp_ws(
+            ws: WebSocketUpgrade,
+            recorded: RecordedCalls,
+            allowed_tid: &'static str,
+            allowed_url: &'static str,
+        ) -> impl IntoResponse {
+            ws.on_upgrade(move |socket| {
+                handle_mock_cdp(socket, recorded, allowed_tid, allowed_url)
+            })
         }
 
-        async fn handle_mock_cdp(mut socket: WebSocket, recorded: RecordedCalls) {
+        async fn handle_mock_cdp(
+            mut socket: WebSocket,
+            recorded: RecordedCalls,
+            allowed_tid: &'static str,
+            allowed_url: &'static str,
+        ) {
             while let Some(Ok(AxumWsMessage::Text(txt))) = socket.recv().await {
                 let Ok(v) = serde_json::from_str::<Value>(txt.as_str()) else {
                     continue;
@@ -535,9 +630,9 @@ mod tests {
                         "result": {
                             "targetInfos": [
                                 {
-                                    "targetId": "T_NETFLIX",
+                                    "targetId": allowed_tid,
                                     "type": "page",
-                                    "url": "https://www.netflix.com/browse"
+                                    "url": allowed_url
                                 },
                                 {
                                     "targetId": "T_OTHER",
@@ -556,8 +651,8 @@ mod tests {
                         .and_then(Value::as_str)
                         .unwrap_or("");
                     let sid = format!("S_{tid}");
-                    let url = if tid == "T_NETFLIX" {
-                        "https://www.netflix.com/browse"
+                    let url = if tid == allowed_tid {
+                        allowed_url
                     } else {
                         "https://example.com"
                     };
@@ -588,7 +683,9 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let app = Router::new().route(
             "/devtools/browser/test-session",
-            get(move |ws: WebSocketUpgrade| mock_cdp_ws(ws, Arc::clone(&recorded_for_srv))),
+            get(move |ws: WebSocketUpgrade| {
+                mock_cdp_ws(ws, Arc::clone(&recorded_for_srv), allowed_target_id, allowed_target_url)
+            }),
         );
         let server_task = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -598,7 +695,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let temp_profile = env::temp_dir().join(format!("dssi_cdp_test_{nanos}"));
+        let temp_profile = env::temp_dir().join(format!("dssi_cdp_test_{allowed_target_id}_{nanos}"));
         fs::create_dir_all(&temp_profile).unwrap();
         fs::write(
             temp_profile.join(DEVTOOLS_ACTIVE_PORT_FILE),
@@ -606,17 +703,18 @@ mod tests {
         )
         .unwrap();
 
-        let session = start_netflix_cdp_session(temp_profile.clone());
+        let session = start_fn(temp_profile.clone());
+        let expected_sid = format!("S_{allowed_target_id}");
 
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
             let has_both = {
                 let logs = recorded_methods.lock().unwrap();
                 logs.iter().any(|(sid, m)| {
-                    sid.as_deref() == Some("S_T_NETFLIX")
+                    sid.as_deref() == Some(expected_sid.as_str())
                         && m == "Page.addScriptToEvaluateOnNewDocument"
                 }) && logs.iter().any(|(sid, m)| {
-                    sid.as_deref() == Some("S_T_NETFLIX") && m == "Runtime.evaluate"
+                    sid.as_deref() == Some(expected_sid.as_str()) && m == "Runtime.evaluate"
                 })
             };
             if has_both || Instant::now() >= deadline {
@@ -631,17 +729,37 @@ mod tests {
 
         let logs = recorded_methods.lock().unwrap();
         assert!(logs.iter().any(|(sid, m)| {
-            sid.as_deref() == Some("S_T_NETFLIX")
+            sid.as_deref() == Some(expected_sid.as_str())
                 && m == "Page.addScriptToEvaluateOnNewDocument"
         }));
         assert!(logs.iter().any(|(sid, m)| {
-            sid.as_deref() == Some("S_T_NETFLIX") && m == "Runtime.evaluate"
+            sid.as_deref() == Some(expected_sid.as_str()) && m == "Runtime.evaluate"
         }));
         assert!(
             !logs
                 .iter()
                 .any(|(sid, _)| sid.as_deref() == Some("S_T_OTHER")),
-            "must NEVER inject script into non-Netflix target"
+            "must NEVER inject script into non-allowed target"
         );
+    }
+
+    #[tokio::test]
+    async fn cdp_injector_attaches_over_loopback_and_injects_only_into_netflix_targets() {
+        assert_cdp_injector_scopes_to_target(
+            "T_NETFLIX",
+            "https://www.netflix.com/browse",
+            start_netflix_cdp_session,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn cdp_injector_attaches_over_loopback_and_injects_only_into_youtube_targets() {
+        assert_cdp_injector_scopes_to_target(
+            "T_YOUTUBE",
+            "https://www.youtube.com/tv",
+            start_youtube_keyboard_cdp_session,
+        )
+        .await;
     }
 }

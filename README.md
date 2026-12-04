@@ -52,6 +52,8 @@
 | `DSSI_REMOTE_BIND_ADDR` | `0.0.0.0` | IP ที่ผูกพอร์ตเซิร์ฟเวอร์รีโมท (สามารถล็อกเป็น `127.0.0.1` หรือ IP การ์ดแลนเฉพาะได้) |
 | `DSSI_REMOTE_PORT` | `8765` | พอร์ตตั้งต้นของเซิร์ฟเวอร์รีโมท (fallback พอร์ตว่างอัตโนมัติเมื่อชน หรือตั้ง `0`) |
 | `DSSI_REMOTE_MAX_CLIENTS` | `4` | จำนวนสมาร์ทโฟนเชื่อมต่อ WebSocket พร้อมกันสูงสุด (`1`–`32`) |
+| `DSSI_REMOTE_TUNNEL` | `auto` | โหมดสร้าง Public URL ให้ QR Code รีโมท (`auto`, `cloudflare`, `tailscale`, `off`) |
+| `DSSI_REMOTE_PUBLIC_URL` | *(ว่าง)* | กำหนด Public HTTPS URL คงที่สำหรับรีโมท (เช่น `https://tv.example.com`) โดยไม่รัน tunnel |
 | `DSSI_CHROME_BIN` | *(ว่าง)* | กำหนดเส้นทางไบนารี Google Chrome เอง (ตรวจสอบว่าไฟล์มีอยู่จริงและเป็น executable) |
 | `DSSI_CHROME_PROFILE_DIR` | *(ว่าง)* | กำหนดโฟลเดอร์โปรไฟล์ Chrome แยกเอง (ค่าเริ่มต้น `~/.local/share/smarttv-launcher/chrome-profile`) |
 | `DSSI_BRAVE_BIN` | *(ว่าง)* | กำหนดเส้นทางไบนารี Brave Browser เองสำหรับโหมด Hybrid YouTube (หากไม่พบจะ fallback เป็น Chrome) |
@@ -101,6 +103,7 @@ sudo apt update && sudo apt install -y brave-browser
 - `bluetoothctl` (BlueZ) และ `rfkill` สำหรับจัดการ Bluetooth
 - `systemd-inhibit`
 - `libxdo` / `xdotool` (สำหรับส่งปุ่มควบคุมจากรีโมทมือถือเข้า Chrome)
+- *(ทางเลือก / Optional)* `cloudflared` หรือ `tailscale` (สำหรับออก **Public HTTPS URL** ให้ QR Code รีโมทใช้งานได้จากทุกเครือข่ายนอกวง Wi-Fi)
 
 ### 2. ติดตั้ง Build Dependencies สำหรับนักพัฒนา
 

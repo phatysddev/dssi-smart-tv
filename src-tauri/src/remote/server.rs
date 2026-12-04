@@ -1,10 +1,11 @@
 use crate::config::{
-    AppConfig, MAX_REMOTE_TEXT_INPUT_LEN, WS_BROADCAST_CAPACITY, WS_MAX_FRAME_BYTES,
-    WS_MAX_MESSAGE_BYTES,
+    AppConfig, RemoteTunnelMode, MAX_REMOTE_TEXT_INPUT_LEN, WS_BROADCAST_CAPACITY,
+    WS_MAX_FRAME_BYTES, WS_MAX_MESSAGE_BYTES,
 };
 use crate::error::{AppError, AppResult};
 use crate::remote::auth::{
-    constant_time_eq, generate_session_token, validate_host_header, validate_ws_origin,
+    client_ip_for_rate_limit, constant_time_eq, generate_session_token, validate_host_header,
+    validate_ws_origin,
 };
 use crate::remote::protocol::{
     clamp_mouse_delta, clamp_mouse_scroll, ClientMessage, RemoteServerInfo, RemoteStateMessage,
@@ -12,6 +13,7 @@ use crate::remote::protocol::{
 };
 use crate::remote::qr::generate_qr_svg;
 use crate::remote::rate_limit::{AuthRateLimiter, ClientRateLimiters, CommandCategory};
+use crate::remote::tunnel::{RemoteTunnel, TunnelProvider, TunnelStatus};
 use crate::remote::RemoteBridge;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Query, State};
@@ -43,12 +45,20 @@ struct TokenState {
     epoch: u64,
 }
 
+#[derive(Clone)]
+struct PublicEndpointState {
+    public_url: Option<String>,
+    provider: Option<TunnelProvider>,
+    status: TunnelStatus,
+}
+
 struct SharedState {
     ip: String,
     bind_addr: IpAddr,
     port: u16,
     max_clients: usize,
     token_state: RwLock<TokenState>,
+    public_endpoint: RwLock<PublicEndpointState>,
     clients: Mutex<HashMap<u64, u64>>,
     next_client_id: AtomicU64,
     auth_limiter: AuthRateLimiter,
@@ -64,6 +74,14 @@ impl SharedState {
             .len()
     }
 
+    fn current_public_url(&self) -> Option<String> {
+        self.public_endpoint
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .public_url
+            .clone()
+    }
+
     fn current_info(&self) -> AppResult<RemoteServerInfo> {
         let token = self
             .token_state
@@ -71,7 +89,17 @@ impl SharedState {
             .unwrap_or_else(|p| p.into_inner())
             .token
             .clone();
-        let url = format!("http://{}:{}/?t={}", self.ip, self.port, token);
+        let endpoint = self
+            .public_endpoint
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+
+        let local_url = format!("http://{}:{}/?t={}", self.ip, self.port, token);
+        let url = match endpoint.public_url.as_deref() {
+            Some(base) => format!("{base}/?t={token}"),
+            None => local_url.clone(),
+        };
         let qr_svg = generate_qr_svg(&url)?;
         let connected_count = self.connected_count();
         Ok(RemoteServerInfo {
@@ -81,6 +109,10 @@ impl SharedState {
             port: self.port,
             token,
             connected_count,
+            public_url: endpoint.public_url,
+            local_url,
+            tunnel_provider: endpoint.provider.map(|p| p.as_str().to_string()),
+            tunnel_status: endpoint.status.as_str().to_string(),
         })
     }
 
@@ -92,10 +124,11 @@ impl SharedState {
             active_app: snap.active_app,
             volume: snap.volume,
             muted: snap.muted,
+            settings_open: snap.settings_open,
             connected_count,
         })
         .unwrap_or_else(|_| {
-            r#"{"type":"state","activeApp":null,"volume":70,"muted":false,"connectedCount":0}"#
+            r#"{"type":"state","activeApp":null,"volume":70,"muted":false,"settingsOpen":false,"connectedCount":0}"#
                 .to_string()
         })
     }
@@ -189,24 +222,47 @@ pub struct RemoteServer {
     shutdown_tx: watch::Sender<bool>,
     shutdown_called: AtomicBool,
     worker: Mutex<Option<JoinHandle<()>>>,
+    tunnel: Mutex<Option<RemoteTunnel>>,
 }
 
 impl RemoteServer {
     /// Starts the embedded server using validated `AppConfig` settings (`DSSI_REMOTE_*`).
     pub fn start(config: &AppConfig, bridge: Arc<dyn RemoteBridge>) -> AppResult<Self> {
-        Self::start_with_options(
+        Self::start_with_full_options(
             config.remote_bind_addr,
             config.remote_port,
             config.remote_max_clients,
+            config.remote_tunnel,
+            config.remote_public_url.clone(),
             bridge,
         )
     }
 
-    /// Starts the embedded server with explicit bind address, preferred port, and client limit.
+    /// Starts the embedded LAN-only server with explicit bind address, preferred port, and client limit.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn start_with_options(
         bind_addr: IpAddr,
         preferred_port: u16,
         max_clients: usize,
+        bridge: Arc<dyn RemoteBridge>,
+    ) -> AppResult<Self> {
+        Self::start_with_full_options(
+            bind_addr,
+            preferred_port,
+            max_clients,
+            RemoteTunnelMode::Off,
+            None,
+            bridge,
+        )
+    }
+
+    /// Starts the embedded server with explicit tunnel mode and optional fixed public URL override.
+    pub fn start_with_full_options(
+        bind_addr: IpAddr,
+        preferred_port: u16,
+        max_clients: usize,
+        tunnel_mode: RemoteTunnelMode,
+        configured_public_url: Option<String>,
         bridge: Arc<dyn RemoteBridge>,
     ) -> AppResult<Self> {
         let std_listener = bind_listener_with_fallback(bind_addr, preferred_port)?;
@@ -229,6 +285,26 @@ impl RemoteServer {
             bind_addr.to_string()
         };
 
+        let initial_endpoint = if let Some(ref public_url) = configured_public_url {
+            PublicEndpointState {
+                public_url: Some(public_url.clone()),
+                provider: Some(TunnelProvider::Custom),
+                status: TunnelStatus::Ready,
+            }
+        } else if tunnel_mode != RemoteTunnelMode::Off {
+            PublicEndpointState {
+                public_url: None,
+                provider: None,
+                status: TunnelStatus::Connecting,
+            }
+        } else {
+            PublicEndpointState {
+                public_url: None,
+                provider: None,
+                status: TunnelStatus::Disabled,
+            }
+        };
+
         let token = generate_session_token();
         let (broadcast_tx, _) = broadcast::channel(WS_BROADCAST_CAPACITY);
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
@@ -239,6 +315,7 @@ impl RemoteServer {
             port,
             max_clients: max_clients.max(1),
             token_state: RwLock::new(TokenState { token, epoch: 1 }),
+            public_endpoint: RwLock::new(initial_endpoint),
             clients: Mutex::new(HashMap::new()),
             next_client_id: AtomicU64::new(0),
             auth_limiter: AuthRateLimiter::default(),
@@ -295,11 +372,45 @@ impl RemoteServer {
                 AppError::Remote("ไม่สามารถเริ่มต้นเธรดเซิร์ฟเวอร์รีโมทได้".to_string())
             })?;
 
+        let tunnel = if configured_public_url.is_none() && tunnel_mode != RemoteTunnelMode::Off {
+            let tunnel_shared = Arc::clone(&shared);
+            Some(RemoteTunnel::start(
+                tunnel_mode,
+                port,
+                move |endpoint, status| {
+                    {
+                        let mut guard = tunnel_shared
+                            .public_endpoint
+                            .write()
+                            .unwrap_or_else(|p| p.into_inner());
+                        match endpoint {
+                            Some((url, provider)) => {
+                                guard.public_url = Some(url);
+                                guard.provider = Some(provider);
+                                guard.status = status;
+                            }
+                            None => {
+                                guard.public_url = None;
+                                guard.provider = None;
+                                guard.status = status;
+                            }
+                        }
+                    }
+                    if let Ok(info) = tunnel_shared.current_info() {
+                        tunnel_shared.bridge.on_remote_info_changed(info);
+                    }
+                },
+            ))
+        } else {
+            None
+        };
+
         Ok(Self {
             shared,
             shutdown_tx,
             shutdown_called: AtomicBool::new(false),
             worker: Mutex::new(Some(worker)),
+            tunnel: Mutex::new(tunnel),
         })
     }
 
@@ -315,10 +426,19 @@ impl RemoteServer {
         self.shared.broadcast_state();
     }
 
-    /// Gracefully stops the embedded HTTP/WebSocket server and releases its bound port (NFR-3).
+    /// Gracefully stops the embedded HTTP/WebSocket server, public tunnel, and releases ports (NFR-3).
     pub fn shutdown(&self) {
         if self.shutdown_called.swap(true, Ordering::SeqCst) {
             return;
+        }
+
+        if let Some(tunnel) = self
+            .tunnel
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            tunnel.stop();
         }
 
         let _ = self.shared.broadcast_tx.send(ServerBroadcast::Shutdown);
@@ -342,7 +462,14 @@ impl Drop for RemoteServer {
 }
 
 async fn handle_index(headers: HeaderMap, State(shared): State<Arc<SharedState>>) -> Response {
-    if !validate_host_header(&headers, &shared.ip, shared.bind_addr, shared.port) {
+    let public_url = shared.current_public_url();
+    if !validate_host_header(
+        &headers,
+        &shared.ip,
+        shared.bind_addr,
+        shared.port,
+        public_url.as_deref(),
+    ) {
         return (StatusCode::FORBIDDEN, "Forbidden").into_response();
     }
 
@@ -375,18 +502,32 @@ async fn handle_ws_upgrade(
     Query(query): Query<WsQuery>,
     State(shared): State<Arc<SharedState>>,
 ) -> Response {
+    let public_url = shared.current_public_url();
+
     // 1. DNS Rebinding defense: verify Host header
-    if !validate_host_header(&headers, &shared.ip, shared.bind_addr, shared.port) {
+    if !validate_host_header(
+        &headers,
+        &shared.ip,
+        shared.bind_addr,
+        shared.port,
+        public_url.as_deref(),
+    ) {
         return (StatusCode::FORBIDDEN, "Invalid Host header").into_response();
     }
 
     // 2. CSWSH defense: verify Origin header when present
-    if !validate_ws_origin(&headers, &shared.ip, shared.bind_addr, shared.port) {
+    if !validate_ws_origin(
+        &headers,
+        &shared.ip,
+        shared.bind_addr,
+        shared.port,
+        public_url.as_deref(),
+    ) {
         return (StatusCode::FORBIDDEN, "Invalid Origin header").into_response();
     }
 
     // 3. Brute-force defense: enforce per-IP failed auth rate limit
-    let peer_ip = peer_addr.ip();
+    let peer_ip = client_ip_for_rate_limit(peer_addr, &headers, public_url.is_some());
     if shared.auth_limiter.is_blocked(peer_ip) {
         return (StatusCode::TOO_MANY_REQUESTS, "Too many failed pairing attempts").into_response();
     }
@@ -548,6 +689,7 @@ fn dispatch_client_command(shared: &SharedState, cmd: ClientMessage) {
         }
         ClientMessage::SettingsToggle => {
             shared.bridge.on_settings_toggle();
+            shared.broadcast_state();
         }
         ClientMessage::TextInput { text } => {
             if !text.is_empty()
@@ -643,6 +785,7 @@ mod tests {
                     active_app: None,
                     volume: 70,
                     muted: false,
+                    settings_open: false,
                 }),
                 nav_events: Mutex::new(Vec::new()),
                 mouse_moves: Mutex::new(Vec::new()),
@@ -698,6 +841,8 @@ mod tests {
 
         fn on_settings_toggle(&self) {
             *self.settings_toggles.lock().unwrap() += 1;
+            let mut s = self.state.lock().unwrap();
+            s.settings_open = !s.settings_open;
         }
 
         fn on_text_input(&self, text: String) {
@@ -1118,12 +1263,108 @@ mod tests {
         .await
         .unwrap();
 
+        let mut saw_settings_open = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(250), ws.next()).await {
+                Ok(Some(Ok(msg))) => {
+                    if let Ok(txt) = msg.into_text() {
+                        if txt.contains(r#""settingsOpen":true"#) {
+                            saw_settings_open = true;
+                            break;
+                        }
+                    }
+                }
+                _ => break,
+            }
+        }
+        assert!(saw_settings_open, "expected settingsOpen:true in state broadcast");
+
         tokio::time::sleep(Duration::from_millis(120)).await;
         assert_eq!(*bridge.settings_toggles.lock().unwrap(), 1);
         assert_eq!(
             *bridge.text_inputs.lock().unwrap(),
             vec!["MyWifiKey!".to_string()]
         );
+
+        server.shutdown();
+    }
+
+    #[tokio::test]
+    async fn public_url_generates_https_qr_and_validates_public_host_and_origin() {
+        let bridge = Arc::new(MockBridge::new());
+        let server = RemoteServer::start_with_full_options(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            0,
+            4,
+            RemoteTunnelMode::Auto,
+            Some("https://tv-remote.trycloudflare.com".to_string()),
+            bridge,
+        )
+        .unwrap();
+        let info = server.info().unwrap();
+
+        assert_eq!(
+            info.url,
+            format!("https://tv-remote.trycloudflare.com/?t={}", info.token)
+        );
+        assert_eq!(
+            info.public_url.as_deref(),
+            Some("https://tv-remote.trycloudflare.com")
+        );
+        assert_eq!(
+            info.local_url,
+            format!("http://127.0.0.1:{}/?t={}", info.port, info.token)
+        );
+        assert_eq!(info.tunnel_provider.as_deref(), Some("custom"));
+        assert_eq!(info.tunnel_status, "ready");
+        assert!(info.qr_svg.contains("<svg"));
+
+        // 1. GET / with public Host header succeeds; unknown Host returns 403
+        let mut ok_stream = TcpStream::connect(("127.0.0.1", info.port)).await.unwrap();
+        let req = "GET / HTTP/1.1\r\nHost: tv-remote.trycloudflare.com\r\nConnection: close\r\n\r\n";
+        ok_stream.write_all(req.as_bytes()).await.unwrap();
+        let mut ok_buf = Vec::new();
+        ok_stream.read_to_end(&mut ok_buf).await.unwrap();
+        let ok_resp = String::from_utf8_lossy(&ok_buf);
+        assert!(ok_resp.starts_with("HTTP/1.1 200 OK"));
+
+        let mut bad_stream = TcpStream::connect(("127.0.0.1", info.port)).await.unwrap();
+        let bad_req = "GET / HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n";
+        bad_stream.write_all(bad_req.as_bytes()).await.unwrap();
+        let mut bad_buf = Vec::new();
+        bad_stream.read_to_end(&mut bad_buf).await.unwrap();
+        assert!(String::from_utf8_lossy(&bad_buf).starts_with("HTTP/1.1 403"));
+
+        // 2. WebSocket upgrade with public Host & Origin succeeds; evil Origin returns 403
+        let ws_url = format!("ws://127.0.0.1:{}/ws?t={}", info.port, info.token);
+        let mut ok_ws_req = ws_url.clone().into_client_request().unwrap();
+        ok_ws_req.headers_mut().insert(
+            "Host",
+            WsHeaderValue::from_static("tv-remote.trycloudflare.com"),
+        );
+        ok_ws_req.headers_mut().insert(
+            "Origin",
+            WsHeaderValue::from_static("https://tv-remote.trycloudflare.com"),
+        );
+        let (mut ws, _) = connect_async(ok_ws_req).await.unwrap();
+        let init = tokio::time::timeout(Duration::from_secs(2), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(init.to_text().unwrap().contains("\"type\":\"state\""));
+
+        let mut bad_ws_req = ws_url.into_client_request().unwrap();
+        bad_ws_req.headers_mut().insert(
+            "Host",
+            WsHeaderValue::from_static("tv-remote.trycloudflare.com"),
+        );
+        bad_ws_req
+            .headers_mut()
+            .insert("Origin", WsHeaderValue::from_static("https://evil.example"));
+        let err = connect_async(bad_ws_req).await.unwrap_err();
+        assert!(err.to_string().contains("403"));
 
         server.shutdown();
     }

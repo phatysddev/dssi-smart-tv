@@ -62,6 +62,7 @@
 - **FR-2.2 Launch YouTube (Leanback TV Mode + Optional Brave Ad-Blocking):**
   - ค้นหา **Brave Browser** ก่อน (`DSSI_BRAVE_BIN` -> `brave-browser` / `brave-browser-stable`) เพื่อเปิด URL `https://www.youtube.com/tv` พร้อม **Brave Shields** บล็อกโฆษณาอัตโนมัติ (หากเครื่องไม่ได้ติดตั้ง Brave จะ fallback ไปใช้ `google-chrome-stable` อัตโนมัติ)
   - แนบ `--user-agent` เป็น Smart TV User-Agent เพื่อให้ YouTube แสดงผลโหมด Leanback TV ที่ควบคุมด้วยปุ่มลูกศรและรีโมทได้ 100%
+  - แนบ `--lang=th`, ตั้งค่า `intl.accept_languages = "th-TH,th,en-US,en"` ใน `<profile_dir>/Default/Preferences` แบบ non-destructive และเปิด Loopback-only `--remote-debugging-port=0` เพื่อฉีด `youtube_keyboard_lang.js` เฉพาะ `https://*.youtube.com/*` จำกัดภาษาของแป้นพิมพ์ค้นหา (Search Keyboard) ให้สลับใช้ได้เฉพาะภาษาไทย (`th`) และภาษาอังกฤษ (`en`) เท่านั้น
 - **FR-2.3 Launch Netflix (Hybrid 10-Foot Spatial Navigation + Widevine DRM):**
   - สั่งรัน `google-chrome-stable` เปิด URL `https://www.netflix.com` (ใช้ User-Agent มาตรฐานของ Chrome โดย**ห้ามปลอม UA** เพื่อให้รองรับ Widevine DRM เต็มรูปแบบ)
   - เมื่อเปิดใช้งาน `DSSI_NETFLIX_SPATIAL_NAV=true` (ค่าเริ่มต้น) ระบบจะแนบ `--remote-debugging-port=0` (ผูกเฉพาะ Loopback `127.0.0.1` พอร์ตชั่วคราวผ่านไฟล์ `DevToolsActivePort` ในโปรไฟล์สิทธิ์ `0700` ไม่เปิดพอร์ตออก LAN และไม่เปิด `--remote-allow-origins`) เพื่อฉีดสคริปต์ **10-Foot Spatial Navigation Engine** เฉพาะโดเมน `https://*.netflix.com/*` ผ่าน `Page.addScriptToEvaluateOnNewDocument` และ `Runtime.evaluate`:
@@ -90,8 +91,8 @@
 ### FR-2.6 Return to Home (Kill Active App & Background Power/CPU Saving):
   - ลงทะเบียน Global Shortcut ได้แก่ `F12`, `Alt+Home` (กลับหน้าหลัก) และ `Alt+S` (สลับเปิด/ปิดหน้าต่างตั้งค่าแบบ Dual-Mode)
   - **ข้อห้ามสำคัญ:** **ห้ามใช้ปุ่ม `ESC`** หรือตัวอักษรเดี่ยวเป็น Global Shortcut เด็ดขาด เนื่องจากชนกับปุ่มย้อนกลับภายในเว็บแอป YouTube TV และ Netflix
-  - เมื่อเปิดแอปสตรีมมิ่งสำเร็จ ฝั่ง Rust จะซ่อนหน้าต่างหลัก Tauri (`window.hide()`) เพื่อหยุดการเรนเดอร์ของ WebKitGTK เบื้องหลัง (พร้อมหยุด CSS animations และ timers ฝั่ง Frontend) โดยยังคงการทำงานของ Global Shortcuts และ Mobile Web Remote ตามปกติ
-  - เมื่อกดปุ่มลัด `F12` / `Alt+Home` (หรือกดปุ่ม `Home` บนรีโมทมือถือ) ให้ฝั่ง Rust ปิด Overlay (หากเปิดอยู่), ส่งสัญญาณ `SIGTERM` ไปปิดโปรเซส Chrome อย่างนุ่มนวล จากนั้นเรียก `focus_main_window` (`window.show()`, `unminimize()`, `set_fullscreen(true)`, `set_focus()`) ดึงหน้าต่าง Tauri กลับมาอยู่ด้านหน้าสุดพร้อมรับ Focus
+  - เมื่อเปิดแอปสตรีมมิ่งสำเร็จ Frontend จะหยุด CSS animations และ timers เมื่อ `activeApp !== null` (และบน macOS ฝั่ง Rust จะซ่อนหน้าต่างหลักเพิ่มเติม; บน Linux X11/GTK คงหน้าต่างหลักไว้ใต้เบราว์เซอร์เต็มจอเพื่อป้องกัน `tao` panic) โดยยังคงการทำงานของ Global Shortcuts และ Mobile Web Remote ตามปกติ
+  - เมื่อกดปุ่มลัด `F12` / `Alt+Home` (หรือกดปุ่ม `Home` บนรีโมทมือถือ) ให้ฝั่ง Rust ปิด Overlay (หากเปิดอยู่), ส่งสัญญาณ `SIGTERM` ไปปิดโปรเซสเบราว์เซอร์อย่างนุ่มนวล จากนั้นเรียก `focus_main_window` เพื่อตรวจสอบสถานะและคืน Focus (`set_focus()`) กลับมายังหน้าต่าง Tauri อย่างปลอดภัย
   - หากหน้าต่าง Chrome ถูกปิดจากภายนอก (เช่น ผู้ใช้กด `Alt+F4`) ฝั่ง Rust ต้องตรวจจับการจบโปรเซสได้อัตโนมัติ อัปเดตสถานะภายใน แจ้งเตือน Frontend และคืน Focus กลับมายังหน้าต่าง Launcher ได้ตามปกติ
 
 ### FR-3: การควบคุมระบบ (Backend — Rust OS Integration)
@@ -108,13 +109,14 @@
   - **Dual-Mode Settings:** เมื่ออยู่หน้า Home (`activeApp == null`) เปิดเป็น **Full-Screen 2-Column Settings** (หมวด `เสียง`, `Wi-Fi`, `Bluetooth`, `รีโมทมือถือ`) และเมื่อเปิดแอปสตรีมมิ่งอยู่ (`activeApp != null`) เปิดเป็น **Slide-Over Quick Settings Overlay** (~`420px` ชิดขวา) พร้อม Smart Remote Routing ส่งปุ่ม D-Pad ไปควบคุม Overlay เท่านั้นจนกว่าจะปิด Overlay แล้วคืน Focus กลับ Chrome ทันทีโดยไม่ปิดหนัง
 
 ### FR-4: รีโมทควบคุมผ่านสมาร์ทโฟนด้วยการสแกน QR Code (Mobile Web Remote)
-- **FR-4.1 Embedded Local Remote Server & Session Token (Backend — Rust):**
-  - เมื่อเริ่มต้นแอป ฝั่ง Rust จะเปิด HTTP + WebSocket Server ขนาดเบาภายในวงแลนเดียวกัน (`0.0.0.0:<PORT>` เช่นพอร์ต `8765` หรือพอร์ตว่างอัตโนมัติ) โดยไม่ต้องติดตั้งแอปเพิ่มเติมบนสมาร์ทโฟนและไม่ต้องพึ่งพา Cloud ภายนอก
-  - ตรวจจับ Local LAN IPv4 ของเครื่องทีวีอัตโนมัติ (เช่น `192.168.1.x`) และสุ่มสร้าง **Session Pairing Token (`t`)** เพื่อป้องกันบุคคลอื่นในวงเครือข่ายส่งคำสั่งรบกวนโดยไม่ได้สแกน QR Code บนหน้าจอ
+- **FR-4.1 Embedded Remote Server, Public Tunnel & Session Token (Backend — Rust):**
+  - เมื่อเริ่มต้นแอป ฝั่ง Rust จะเปิด HTTP + WebSocket Server (`0.0.0.0:<PORT>` เช่นพอร์ต `8765` หรือพอร์ตว่างอัตโนมัติ) โดยไม่ต้องติดตั้งแอปเพิ่มเติมบนสมาร์ทโฟน
+  - **Public URL Support (`DSSI_REMOTE_TUNNEL` / `DSSI_REMOTE_PUBLIC_URL`):** รองรับการออก Public HTTPS URL อัตโนมัติผ่าน **Cloudflare Quick Tunnel** (`cloudflared`) หรือ **Tailscale Funnel** (`tailscale`) รวมถึงกำหนด URL คงที่ผ่าน `DSSI_REMOTE_PUBLIC_URL` โดยสร้าง QR Code เป็น Public URL (`https://<tunnel>/?t=<TOKEN>`) ทันทีที่เชื่อมต่อสำเร็จ (หรือใช้ Local LAN IPv4 `http://<LAN_IP>:<PORT>/?t=<TOKEN>` เป็นพื้นฐาน/fallback เมื่อ tunnel ปิดอยู่หรือไม่พร้อมใช้งาน) พร้อมปิด tunnel subprocess อย่างสะอาดเมื่อปิดแอป
+  - สุ่มสร้าง **Session Pairing Token (`t`)** ด้วย CSPRNG และตรวจสอบ `Host` / `Origin` ทั้ง LAN และ Public URL เพื่อป้องกันบุคคลอื่นส่งคำสั่งรบกวน
   - รองรับการสั่ง **สุ่มรหัสใหม่ (Regenerate Token)** เพื่อตัดการเชื่อมต่ออุปกรณ์เดิมทั้งหมดและออก QR Code ชุดใหม่ได้ทันที
 - **FR-4.2 QR Code Pairing Sheet บนหน้าจอ TV Launcher (Frontend — Lit):**
-  - ผู้ใช้สามารถเปิดหน้าต่างจับคู่รีโมทได้จากปุ่ม **รีโมท** บน Top Status Bar หรือกดปุ่มลัด `R` บนหน้า Home
-  - แสดง **QR Code ความคมชัดสูง** (สร้างแบบ Offline SVG จาก URL `http://<LAN_IP>:<PORT>/?t=<TOKEN>`) พร้อมแสดง URL, รหัสจับคู่ และสถานะจำนวนมือถือที่เชื่อมต่ออยู่แบบเรียลไทม์ (`รอการสแกน...` หรือ `เชื่อมต่อแล้ว N เครื่อง`)
+  - ผู้ใช้สามารถเปิดหน้าต่างจับคู่รีโมทได้จากปุ่ม **รีโมท** บน Top Status Bar, แท็บ **รีโมท** ใน Settings หรือกดปุ่มลัด `R` บนหน้า Home
+  - แสดง **QR Code ความคมชัดสูง** (สร้างแบบ Offline SVG จาก Public URL เมื่อ tunnel พร้อม หรือ LAN URL ระหว่างเชื่อมต่อ/fallback) พร้อมอัปเดตอัตโนมัติผ่าน event `remote-info-changed` และแสดงสถานะจำนวนมือถือที่เชื่อมต่ออยู่แบบเรียลไทม์ (`รอการสแกน...` หรือ `เชื่อมต่อแล้ว N เครื่อง`)
 - **FR-4.3 Mobile Web Remote UI (หน้าเว็บไซต์รีโมทบนมือถือ):**
   - หน้าเว็บที่เปิดบนเบราว์เซอร์มือถือ (iOS Safari / Android Chrome) ต้องเป็นธีมมืด (OLED Dark UI) เต็มจอ `100dvh` กดใช้งานมือเดียวได้สะดวก ป้องกันการแตะรัวแล้วหน้าจอซูม (`touch-action: manipulation`) และสั่นตอบสนองเบาๆ (`navigator.vibrate`) เมื่อกดปุ่ม:
     1. **Connection & Now-Playing Header:** แสดงสถานะการเชื่อมต่อกับทีวี และสถานะปัจจุบัน (`หน้าหลัก`, `YouTube`, `Netflix`, หรือ `DSSI Music`)
@@ -182,6 +184,7 @@
 | :--- | :--- | :--- |
 | `app-state-changed` | `{ activeApp: "youtube" \| "netflix" \| "music" \| null }` | แจ้ง Lit Frontend เมื่อแอปเริ่มทำงานหรือปิดตัวลง |
 | `remote-clients-changed` | `{ connectedCount: number }` | แจ้ง Lit Frontend เมื่อมีมือถือเชื่อมต่อหรือหลุดจาก WebSocket เพื่ออัปเดตไฟสถานะบน Topbar และแผ่น QR Code |
+| `remote-info-changed` | `RemoteServerInfo` | แจ้ง Lit Frontend ทันทีเมื่อ Public URL (Cloudflare/Tailscale) พร้อมใช้งานหรือเปลี่ยนสถานะเพื่ออัปเดต QR Code อัตโนมัติ |
 | `remote-command` | `{ action: "up" \| "down" \| "left" \| "right" \| "select" \| "back" \| "home" \| "play_pause" }` | ส่งปุ่มควบคุมจากมือถือให้ Lit Frontend (`main` เมื่ออยู่ Home หรือ `overlay` เมื่อเปิด Quick Settings) |
 | `audio-state-changed` | `AudioStatus` | ซิงก์ค่าระดับเสียง Output/Input บนหน้าจอทีวีและ Overlay ทันทีเมื่อมีการเปลี่ยนแปลง |
 | `osd-hud` | `{ kind: "volume" \| "mute" \| "sink" \| "remote" \| "play_pause", volume: number, muted: bool, label: string }` | แสดงแถบ Passive OSD HUD มุมขวาบนของหน้าต่าง `overlay` โดยไม่แย่ง Focus |

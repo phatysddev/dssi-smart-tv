@@ -12,19 +12,22 @@ use crate::config::{
 use crate::error::{AppError, AppResult};
 use crate::overlay::OverlayManager;
 use chrome::{
-    build_browser_args, ensure_secure_profile_dir, resolve_browser_for_app,
-    resolve_browser_profile_dir, sanitize_child_env, BrowserKind,
+    build_browser_args, ensure_secure_profile_dir, ensure_youtube_language_prefs,
+    resolve_browser_for_app, resolve_browser_profile_dir, sanitize_child_env, BrowserKind,
 };
 use lock::cleanup_stale_chrome_locks;
 use music_service::MusicServiceManager;
 use netflix_nav::{
-    remove_stale_devtools_port_file, start_netflix_cdp_session, NetflixNavSession,
+    remove_stale_devtools_port_file, start_netflix_cdp_session,
+    start_youtube_keyboard_cdp_session, NetflixNavSession,
 };
 use serde::Serialize;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
+#[cfg(unix)]
+use std::time::Duration;
 use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager};
 use window::{focus_main_window, hide_main_window_if_active, should_hide_window_for_generation};
@@ -132,6 +135,12 @@ impl AppLauncher {
         guard.active.as_ref().map(|a| a.app.as_id().to_string())
     }
 
+    /// Returns the OS process ID (PID) of the currently active streaming browser, if any.
+    pub fn active_app_pid(&self) -> Option<u32> {
+        let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        guard.active.as_ref().map(|a| a.pid)
+    }
+
     /// Toggles DSSI Music `mpv` play/pause over local IPC when Music mode is active.
     pub fn toggle_music_playback(&self) -> bool {
         self.music_service.toggle_playback()
@@ -179,6 +188,10 @@ impl AppLauncher {
             return Err(err);
         }
 
+        if app == StreamingApp::Youtube {
+            ensure_youtube_language_prefs(&profile_dir);
+        }
+
         let target_url = match app.static_url() {
             Some(url) => url.to_string(),
             None => match self.music_service.ensure_ready_and_resolve_url() {
@@ -196,14 +209,14 @@ impl AppLauncher {
         cleanup_stale_chrome_locks(&profile_dir);
         remove_stale_devtools_port_file(&profile_dir);
 
-        let enable_netflix_nav =
-            app == StreamingApp::Netflix && self.settings.netflix_spatial_nav;
+        let enable_cdp = app == StreamingApp::Youtube
+            || (app == StreamingApp::Netflix && self.settings.netflix_spatial_nav);
         let args = build_browser_args(
             browser.kind,
             app,
             &target_url,
             &profile_dir,
-            enable_netflix_nav,
+            enable_cdp,
         );
         let mut cmd = Command::new(&browser.binary);
         sanitize_child_env(&mut cmd);
@@ -233,7 +246,9 @@ impl AppLauncher {
         };
 
         let pid = child.id();
-        let netflix_nav_session = if enable_netflix_nav {
+        let netflix_nav_session = if app == StreamingApp::Youtube {
+            Some(start_youtube_keyboard_cdp_session(profile_dir.clone()))
+        } else if app == StreamingApp::Netflix && self.settings.netflix_spatial_nav {
             Some(start_netflix_cdp_session(profile_dir.clone()))
         } else {
             None
@@ -387,8 +402,9 @@ impl AppLauncher {
         self.music_service.shutdown();
     }
 
-    /// Sends SIGTERM (with fallback SIGKILL) to the active Chrome process and waits for it to be reaped.
-    /// When the closed app is DSSI Music, also pauses `mpv` and stops any managed backend to prevent audio clashes.
+    /// Sends SIGTERM (with fallback SIGKILL) to the active browser process group and waits
+    /// until both the tracked leader and all members of its process group exit cleanly.
+    /// When the closed app is DSSI Music, also pauses `mpv` and stops any managed backend.
     /// Returns `true` if there was an active process that was terminated.
     fn terminate_active_process(&self, suppress_event: bool) -> bool {
         let target = {
@@ -415,63 +431,101 @@ impl AppLauncher {
             self.music_service.on_app_closed();
         }
 
-        // FR-2.5: Send SIGTERM to the main Chrome process first so it flushes cookies/session cleanly.
-        unsafe {
-            libc::kill(pid as libc::pid_t, libc::SIGTERM);
-        }
-
-        let deadline = Instant::now() + CHROME_SIGTERM_TIMEOUT;
-        loop {
-            let still_active = {
+        #[cfg(unix)]
+        let exited = terminate_process_group_and_wait(
+            pid,
+            || {
                 let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
                 guard
                     .active
                     .as_ref()
                     .is_some_and(|a| a.generation == generation)
-            };
+            },
+            CHROME_SIGTERM_TIMEOUT,
+            CHROME_SIGKILL_TIMEOUT,
+        );
 
-            if !still_active {
-                return true;
+        #[cfg(not(unix))]
+        let exited = false;
+
+        if !exited {
+            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if guard
+                .active
+                .as_ref()
+                .is_some_and(|a| a.generation == generation)
+            {
+                guard.active = None;
             }
-
-            if Instant::now() >= deadline {
-                break;
-            }
-            thread::sleep(CHROME_SIGTERM_POLL_INTERVAL);
-        }
-
-        // Fallback to SIGKILL against the entire Chrome process group (and main PID) if wedged.
-        unsafe {
-            let pgid = pid as libc::pid_t;
-            libc::kill(-pgid, libc::SIGKILL);
-            libc::kill(pgid, libc::SIGKILL);
-        }
-
-        let kill_deadline = Instant::now() + CHROME_SIGKILL_TIMEOUT;
-        while Instant::now() < kill_deadline {
-            let still_active = {
-                let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-                guard
-                    .active
-                    .as_ref()
-                    .is_some_and(|a| a.generation == generation)
-            };
-            if !still_active {
-                return true;
-            }
-            thread::sleep(CHROME_SIGKILL_POLL_INTERVAL);
-        }
-
-        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        if guard
-            .active
-            .as_ref()
-            .is_some_and(|a| a.generation == generation)
-        {
-            guard.active = None;
         }
         true
     }
+}
+
+/// Returns `true` if any process in Unix process group `-pgid` is still alive.
+#[cfg(unix)]
+pub(crate) fn is_process_group_alive(pgid: libc::pid_t) -> bool {
+    if pgid <= 0 {
+        return false;
+    }
+    let rc = unsafe { libc::kill(-pgid, 0) };
+    if rc == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// Sends `SIGTERM` to the entire process group `-pgid` (so non-`exec` wrappers like
+/// `/usr/bin/brave-browser` and their browser child both exit cleanly without leaving
+/// `PPID=1` orphans), waits for both leader and group exit, and falls back to `SIGKILL -pgid`.
+#[cfg(unix)]
+pub(crate) fn terminate_process_group_and_wait<F>(
+    pid: u32,
+    is_leader_tracked: F,
+    sigterm_timeout: Duration,
+    sigkill_timeout: Duration,
+) -> bool
+where
+    F: Fn() -> bool,
+{
+    let pgid = pid as libc::pid_t;
+    if pgid <= 0 {
+        return false;
+    }
+
+    // FR-2.5: Send SIGTERM to the entire process group first so both any wrapper script and the
+    // browser binary flush cookies/session cleanly and exit without leaving PPID=1 orphans.
+    unsafe {
+        libc::kill(-pgid, libc::SIGTERM);
+        libc::kill(pgid, libc::SIGTERM);
+    }
+
+    let deadline = Instant::now() + sigterm_timeout;
+    loop {
+        if !is_leader_tracked() && !is_process_group_alive(pgid) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        thread::sleep(CHROME_SIGTERM_POLL_INTERVAL);
+    }
+
+    // Fallback to SIGKILL against the entire browser process group (and main PID) if wedged.
+    unsafe {
+        libc::kill(-pgid, libc::SIGKILL);
+        libc::kill(pgid, libc::SIGKILL);
+    }
+
+    let kill_deadline = Instant::now() + sigkill_timeout;
+    while Instant::now() < kill_deadline {
+        if !is_leader_tracked() && !is_process_group_alive(pgid) {
+            return true;
+        }
+        thread::sleep(CHROME_SIGKILL_POLL_INTERVAL);
+    }
+
+    !is_leader_tracked() && !is_process_group_alive(pgid)
 }
 
 fn notify_remote_state(app_handle: &AppHandle) {
@@ -559,5 +613,82 @@ mod tests {
             inner.active.as_ref().map(|a| a.generation),
             gen2
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminate_process_group_kills_non_exec_wrapper_and_child_without_orphans() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        // Simulate `/usr/bin/brave-browser` ending with `"$HERE/brave" "$@" || true` (no `exec`).
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "/bin/sleep 30 || true"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+
+        let mut child = spawner::spawn_managed_child(cmd).unwrap();
+        let pid = child.id();
+        let pgid = pid as libc::pid_t;
+
+        thread::sleep(Duration::from_millis(100));
+        assert!(is_process_group_alive(pgid));
+
+        let tracked = Arc::new(AtomicBool::new(true));
+        let tracked_watcher = Arc::clone(&tracked);
+        let watcher = thread::spawn(move || {
+            let _ = child.wait();
+            tracked_watcher.store(false, Ordering::SeqCst);
+        });
+
+        let terminated = terminate_process_group_and_wait(
+            pid,
+            || tracked.load(Ordering::SeqCst),
+            Duration::from_millis(1500),
+            Duration::from_millis(500),
+        );
+        let _ = watcher.join();
+
+        assert!(terminated);
+        assert!(!tracked.load(Ordering::SeqCst));
+        assert!(!is_process_group_alive(pgid));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminate_process_group_falls_back_to_sigkill_for_sigterm_ignoring_group() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "trap '' TERM; /bin/sleep 30 || true"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+
+        let mut child = spawner::spawn_managed_child(cmd).unwrap();
+        let pid = child.id();
+        let pgid = pid as libc::pid_t;
+
+        thread::sleep(Duration::from_millis(100));
+        assert!(is_process_group_alive(pgid));
+
+        let tracked = Arc::new(AtomicBool::new(true));
+        let tracked_watcher = Arc::clone(&tracked);
+        let watcher = thread::spawn(move || {
+            let _ = child.wait();
+            tracked_watcher.store(false, Ordering::SeqCst);
+        });
+
+        let terminated = terminate_process_group_and_wait(
+            pid,
+            || tracked.load(Ordering::SeqCst),
+            Duration::from_millis(150),
+            Duration::from_millis(800),
+        );
+        let _ = watcher.join();
+
+        assert!(terminated);
+        assert!(!tracked.load(Ordering::SeqCst));
+        assert!(!is_process_group_alive(pgid));
     }
 }

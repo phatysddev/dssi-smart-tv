@@ -8,12 +8,28 @@ use std::time::Duration;
 // Centralized Defaults & Security/Lifecycle Constants (No Magic Numbers)
 // ---------------------------------------------------------------------------
 
+/// Public tunnel mode for exposing the Mobile Web Remote beyond the local LAN.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteTunnelMode {
+    Auto,
+    Cloudflare,
+    Tailscale,
+    Off,
+}
+
 pub const DEFAULT_REMOTE_ENABLED: bool = true;
 pub const DEFAULT_REMOTE_BIND_ADDR: IpAddr = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
 pub const DEFAULT_REMOTE_PORT: u16 = 8765;
 pub const DEFAULT_REMOTE_MAX_CLIENTS: usize = 4;
 pub const MIN_REMOTE_MAX_CLIENTS: usize = 1;
 pub const MAX_REMOTE_MAX_CLIENTS: usize = 32;
+pub const DEFAULT_REMOTE_TUNNEL: RemoteTunnelMode = RemoteTunnelMode::Auto;
+
+pub const TUNNEL_SIGTERM_TIMEOUT: Duration = Duration::from_millis(1_500);
+pub const TUNNEL_SIGTERM_POLL_INTERVAL: Duration = Duration::from_millis(40);
+pub const TUNNEL_SIGKILL_TIMEOUT: Duration = Duration::from_millis(500);
+pub const TUNNEL_SIGKILL_POLL_INTERVAL: Duration = Duration::from_millis(25);
+pub const TUNNEL_STARTUP_TIMEOUT: Duration = Duration::from_secs(18);
 
 pub const DEFAULT_CURSOR_IDLE_MS: u64 = 3_000;
 pub const MIN_CURSOR_IDLE_MS: u64 = 500;
@@ -74,6 +90,7 @@ pub const NETFLIX_CDP_ATTACH_TIMEOUT: Duration = Duration::from_secs(12);
 pub const NETFLIX_CDP_POLL_INTERVAL: Duration = Duration::from_millis(80);
 pub const NETFLIX_CDP_IO_TIMEOUT: Duration = Duration::from_secs(3);
 pub const WINDOW_FOCUS_RETRY_DELAY: Duration = Duration::from_millis(120);
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub const WINDOW_HIDE_AFTER_LAUNCH_DELAY: Duration = Duration::from_millis(400);
 pub const INHIBITOR_SIGTERM_TIMEOUT: Duration = Duration::from_millis(800);
 pub const INHIBITOR_POLL_INTERVAL: Duration = Duration::from_millis(30);
@@ -85,6 +102,8 @@ pub const ENV_REMOTE_ENABLED: &str = "DSSI_REMOTE_ENABLED";
 pub const ENV_REMOTE_BIND_ADDR: &str = "DSSI_REMOTE_BIND_ADDR";
 pub const ENV_REMOTE_PORT: &str = "DSSI_REMOTE_PORT";
 pub const ENV_REMOTE_MAX_CLIENTS: &str = "DSSI_REMOTE_MAX_CLIENTS";
+pub const ENV_REMOTE_TUNNEL: &str = "DSSI_REMOTE_TUNNEL";
+pub const ENV_REMOTE_PUBLIC_URL: &str = "DSSI_REMOTE_PUBLIC_URL";
 pub const ENV_CHROME_BIN: &str = "DSSI_CHROME_BIN";
 pub const ENV_CHROME_PROFILE_DIR: &str = "DSSI_CHROME_PROFILE_DIR";
 pub const ENV_BRAVE_BIN: &str = "DSSI_BRAVE_BIN";
@@ -103,6 +122,8 @@ pub struct AppConfig {
     pub remote_bind_addr: IpAddr,
     pub remote_port: u16,
     pub remote_max_clients: usize,
+    pub remote_tunnel: RemoteTunnelMode,
+    pub remote_public_url: Option<String>,
     pub chrome_bin: Option<PathBuf>,
     pub chrome_profile_dir: Option<PathBuf>,
     pub brave_bin: Option<PathBuf>,
@@ -122,6 +143,8 @@ impl Default for AppConfig {
             remote_bind_addr: DEFAULT_REMOTE_BIND_ADDR,
             remote_port: DEFAULT_REMOTE_PORT,
             remote_max_clients: DEFAULT_REMOTE_MAX_CLIENTS,
+            remote_tunnel: DEFAULT_REMOTE_TUNNEL,
+            remote_public_url: None,
             chrome_bin: None,
             chrome_profile_dir: None,
             brave_bin: None,
@@ -187,6 +210,25 @@ impl AppConfig {
                 Err(_) => eprintln!(
                     "[config] Warning: invalid {ENV_REMOTE_MAX_CLIENTS}='{raw}'; using default ({})",
                     cfg.remote_max_clients
+                ),
+            }
+        }
+
+        if let Some(raw) = non_empty(&lookup, ENV_REMOTE_TUNNEL) {
+            match parse_remote_tunnel_mode(&raw) {
+                Some(mode) => cfg.remote_tunnel = mode,
+                None => eprintln!(
+                    "[config] Warning: invalid {ENV_REMOTE_TUNNEL}='{raw}'; using default ({:?})",
+                    cfg.remote_tunnel
+                ),
+            }
+        }
+
+        if let Some(raw) = non_empty(&lookup, ENV_REMOTE_PUBLIC_URL) {
+            match validate_remote_public_url(&raw) {
+                Ok(valid) => cfg.remote_public_url = Some(valid),
+                Err(_) => eprintln!(
+                    "[config] Warning: invalid {ENV_REMOTE_PUBLIC_URL}; ignoring and falling back to tunnel/LAN."
                 ),
             }
         }
@@ -326,6 +368,16 @@ impl AppConfig {
             cfg.remote_max_clients = parse_max_clients(&raw)?;
         }
 
+        if let Some(raw) = non_empty(&lookup, ENV_REMOTE_TUNNEL) {
+            cfg.remote_tunnel = parse_remote_tunnel_mode(&raw).ok_or_else(|| {
+                AppError::Config(format!("ค่าคอนฟิก {ENV_REMOTE_TUNNEL} ไม่ถูกต้อง"))
+            })?;
+        }
+
+        if let Some(raw) = non_empty(&lookup, ENV_REMOTE_PUBLIC_URL) {
+            cfg.remote_public_url = Some(validate_remote_public_url(&raw)?);
+        }
+
         if let Some(raw) = non_empty(&lookup, ENV_CHROME_BIN) {
             cfg.chrome_bin = Some(validate_executable_file(Path::new(&raw))?);
         }
@@ -430,6 +482,16 @@ fn parse_bool(raw: &str) -> Option<bool> {
     }
 }
 
+pub fn parse_remote_tunnel_mode(raw: &str) -> Option<RemoteTunnelMode> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "auto" => Some(RemoteTunnelMode::Auto),
+        "cloudflare" | "cf" => Some(RemoteTunnelMode::Cloudflare),
+        "tailscale" | "ts" => Some(RemoteTunnelMode::Tailscale),
+        "off" | "none" | "false" | "0" => Some(RemoteTunnelMode::Off),
+        _ => None,
+    }
+}
+
 fn parse_max_clients(raw: &str) -> AppResult<usize> {
     let val = raw.parse::<usize>().map_err(|_| {
         AppError::Config(format!("ค่าคอนฟิก {ENV_REMOTE_MAX_CLIENTS} ไม่ถูกต้อง"))
@@ -472,6 +534,15 @@ fn parse_music_port(raw: &str) -> AppResult<u16> {
 /// and rejects dangerous schemes (`file://`, `javascript:`, `data:`, `chrome://`, etc.),
 /// whitespace, control characters, or userinfo (`@`) injection.
 pub fn validate_music_url(raw: &str) -> AppResult<String> {
+    validate_http_origin_url(raw, ENV_MUSIC_URL)
+}
+
+/// Validates an explicit `DSSI_REMOTE_PUBLIC_URL` override using the same strict HTTP(S) checks.
+pub fn validate_remote_public_url(raw: &str) -> AppResult<String> {
+    validate_http_origin_url(raw, ENV_REMOTE_PUBLIC_URL)
+}
+
+fn validate_http_origin_url(raw: &str, env_name: &str) -> AppResult<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed
@@ -479,7 +550,7 @@ pub fn validate_music_url(raw: &str) -> AppResult<String> {
             .any(|c| c.is_control() || c.is_whitespace())
     {
         return Err(AppError::Config(format!(
-            "ค่าคอนฟิก {ENV_MUSIC_URL} ไม่ถูกต้อง (ต้องเป็น http:// หรือ https://)"
+            "ค่าคอนฟิก {env_name} ไม่ถูกต้อง (ต้องเป็น http:// หรือ https://)"
         )));
     }
 
@@ -489,7 +560,7 @@ pub fn validate_music_url(raw: &str) -> AppResult<String> {
         ("https://", &trimmed[8..])
     } else {
         return Err(AppError::Config(format!(
-            "ค่าคอนฟิก {ENV_MUSIC_URL} อนุญาตเฉพาะ URL ที่ขึ้นต้นด้วย http:// หรือ https:// เท่านั้น"
+            "ค่าคอนฟิก {env_name} อนุญาตเฉพาะ URL ที่ขึ้นต้นด้วย http:// หรือ https:// เท่านั้น"
         )));
     };
 
@@ -502,7 +573,7 @@ pub fn validate_music_url(raw: &str) -> AppResult<String> {
 
     if authority.is_empty() || authority.contains('@') {
         return Err(AppError::Config(format!(
-            "ค่าคอนฟิก {ENV_MUSIC_URL} มีรูปแบบโฮสต์ไม่ถูกต้อง"
+            "ค่าคอนฟิก {env_name} มีรูปแบบโฮสต์ไม่ถูกต้อง"
         )));
     }
 
@@ -510,20 +581,20 @@ pub fn validate_music_url(raw: &str) -> AppResult<String> {
     if authority.starts_with('[') {
         let Some(close_bracket) = authority.find(']') else {
             return Err(AppError::Config(format!(
-                "ค่าคอนฟิก {ENV_MUSIC_URL} มีรูปแบบ IPv6 ไม่ถูกต้อง"
+                "ค่าคอนฟิก {env_name} มีรูปแบบ IPv6 ไม่ถูกต้อง"
             )));
         };
         let ipv6_host = &authority[1..close_bracket];
         if ipv6_host.parse::<std::net::Ipv6Addr>().is_err() {
             return Err(AppError::Config(format!(
-                "ค่าคอนฟิก {ENV_MUSIC_URL} มีรูปแบบ IPv6 ไม่ถูกต้อง"
+                "ค่าคอนฟิก {env_name} มีรูปแบบ IPv6 ไม่ถูกต้อง"
             )));
         }
         let after_bracket = &authority[close_bracket + 1..];
         if !after_bracket.is_empty() {
             let Some(port_str) = after_bracket.strip_prefix(':') else {
                 return Err(AppError::Config(format!(
-                    "ค่าคอนฟิก {ENV_MUSIC_URL} มีรูปแบบพอร์ตไม่ถูกต้อง"
+                    "ค่าคอนฟิก {env_name} มีรูปแบบพอร์ตไม่ถูกต้อง"
                 )));
             };
             parse_music_port(port_str)?;
@@ -542,7 +613,7 @@ pub fn validate_music_url(raw: &str) -> AppResult<String> {
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
         {
             return Err(AppError::Config(format!(
-                "ค่าคอนฟิก {ENV_MUSIC_URL} มีรูปแบบโฮสต์ไม่ถูกต้อง"
+                "ค่าคอนฟิก {env_name} มีรูปแบบโฮสต์ไม่ถูกต้อง"
             )));
         }
         if let Some(port_str) = port_opt {
@@ -553,7 +624,7 @@ pub fn validate_music_url(raw: &str) -> AppResult<String> {
     // Disallow query/fragment tricks on configured base URL
     if remainder.contains('?') || remainder.contains('#') {
         return Err(AppError::Config(format!(
-            "ค่าคอนฟิก {ENV_MUSIC_URL} ไม่ควรมี query string หรือ fragment"
+            "ค่าคอนฟิก {env_name} ไม่ควรมี query string หรือ fragment"
         )));
     }
 
@@ -580,6 +651,8 @@ mod tests {
         assert_eq!(cfg.remote_bind_addr, IpAddr::V4(Ipv4Addr::UNSPECIFIED));
         assert_eq!(cfg.remote_port, 8765);
         assert_eq!(cfg.remote_max_clients, 4);
+        assert_eq!(cfg.remote_tunnel, RemoteTunnelMode::Auto);
+        assert_eq!(cfg.remote_public_url, None);
         assert_eq!(cfg.chrome_bin, None);
         assert_eq!(cfg.chrome_profile_dir, None);
         assert_eq!(cfg.brave_bin, None);
@@ -616,6 +689,8 @@ mod tests {
         map.insert("DSSI_REMOTE_BIND_ADDR", "127.0.0.1");
         map.insert("DSSI_REMOTE_PORT", "9100");
         map.insert("DSSI_REMOTE_MAX_CLIENTS", "8");
+        map.insert("DSSI_REMOTE_TUNNEL", "cloudflare");
+        map.insert("DSSI_REMOTE_PUBLIC_URL", "https://tv.example.com/");
         map.insert("DSSI_CHROME_BIN", fake_bin_str.as_str());
         map.insert("DSSI_CHROME_PROFILE_DIR", "/tmp/dssi-profile-test");
         map.insert("DSSI_BRAVE_BIN", fake_brave_bin_str.as_str());
@@ -632,6 +707,11 @@ mod tests {
         assert_eq!(cfg.remote_bind_addr, IpAddr::V4(Ipv4Addr::LOCALHOST));
         assert_eq!(cfg.remote_port, 9100);
         assert_eq!(cfg.remote_max_clients, 8);
+        assert_eq!(cfg.remote_tunnel, RemoteTunnelMode::Cloudflare);
+        assert_eq!(
+            cfg.remote_public_url.as_deref(),
+            Some("https://tv.example.com")
+        );
         assert_eq!(cfg.chrome_bin.as_deref(), Some(fake_bin.as_path()));
         assert_eq!(
             cfg.chrome_profile_dir.as_deref(),
@@ -700,6 +780,8 @@ mod tests {
         map.insert("DSSI_REMOTE_BIND_ADDR", "bad-ip");
         map.insert("DSSI_REMOTE_PORT", "99999");
         map.insert("DSSI_REMOTE_MAX_CLIENTS", "0");
+        map.insert("DSSI_REMOTE_TUNNEL", "ngrok");
+        map.insert("DSSI_REMOTE_PUBLIC_URL", "javascript:alert(1)");
         map.insert("DSSI_CHROME_BIN", "/nonexistent/chrome/binary");
         map.insert("DSSI_BRAVE_BIN", "/nonexistent/brave/binary");
         map.insert("DSSI_CURSOR_IDLE_MS", "50");
@@ -751,6 +833,14 @@ mod tests {
                 validate_music_url(bad).is_err(),
                 "expected validate_music_url to reject '{bad}'"
             );
+            assert!(
+                validate_remote_public_url(bad).is_err(),
+                "expected validate_remote_public_url to reject '{bad}'"
+            );
         }
+        assert_eq!(
+            validate_remote_public_url("https://tv.example.com/").unwrap(),
+            "https://tv.example.com"
+        );
     }
 }

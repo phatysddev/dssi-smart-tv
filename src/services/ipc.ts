@@ -17,6 +17,7 @@ import type {
 
 export const APP_STATE_CHANGED_EVENT = "app-state-changed";
 export const REMOTE_CLIENTS_CHANGED_EVENT = "remote-clients-changed";
+export const REMOTE_INFO_CHANGED_EVENT = "remote-info-changed";
 export const REMOTE_COMMAND_EVENT = "remote-command";
 export const AUDIO_STATE_CHANGED_EVENT = "audio-state-changed";
 export const OSD_HUD_EVENT = "osd-hud";
@@ -160,6 +161,17 @@ export async function onRemoteClientsChanged(
     return () => {};
   }
   return listen<RemoteClientsChangedPayload>(REMOTE_CLIENTS_CHANGED_EVENT, (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function onRemoteInfoChanged(
+  handler: (payload: RemoteServerInfo) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<RemoteServerInfo>(REMOTE_INFO_CHANGED_EVENT, (event) => {
     handler(event.payload);
   });
 }

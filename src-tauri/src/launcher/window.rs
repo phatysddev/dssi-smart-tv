@@ -1,11 +1,21 @@
-use crate::config::{WINDOW_FOCUS_RETRY_DELAY, WINDOW_HIDE_AFTER_LAUNCH_DELAY};
+use crate::config::WINDOW_FOCUS_RETRY_DELAY;
+#[cfg(not(target_os = "linux"))]
+use crate::config::WINDOW_HIDE_AFTER_LAUNCH_DELAY;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
 
+/// Returns `true` when hiding the main Tauri window while streaming is active is supported
+/// safely on the current OS (`false` on Linux X11/GTK to avoid `tao` visibility/focus panics).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn allows_main_window_hide_on_platform() -> bool {
+    cfg!(not(target_os = "linux"))
+}
+
 /// Returns `true` when the active launcher generation still matches `expected_generation`,
 /// ensuring a delayed `window.hide()` never hides the window after an app closed or switched.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub(crate) fn should_hide_window_for_generation(
     active_generation: Option<u64>,
     expected_generation: u64,
@@ -25,51 +35,69 @@ where
     }
 }
 
-/// Applies fullscreen + focus restoration immediately on the main Tauri window.
+/// Applies fullscreen + focus restoration safely on the main Tauri window without
+/// calling redundant `set_fullscreen` / `set_always_on_top` when already fullscreen.
 pub fn apply_window_focus(app_handle: &AppHandle) {
     if let Some(window) = app_handle.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_fullscreen(true);
-        let _ = window.set_always_on_top(true);
-        let _ = window.set_focus();
-        let _ = window.set_always_on_top(false);
+        if !window.is_visible().unwrap_or(false) {
+            let _ = window.show();
+        }
+        if window.is_minimized().unwrap_or(false) {
+            let _ = window.unminimize();
+        }
+        if !window.is_fullscreen().unwrap_or(false) {
+            let _ = window.set_fullscreen(true);
+            let _ = window.set_always_on_top(true);
+            let _ = window.set_focus();
+            let _ = window.set_always_on_top(false);
+        } else {
+            let _ = window.set_focus();
+        }
     }
 }
 
-/// Hides the main Tauri window shortly after Chrome launches so WebKitGTK stops
-/// background compositing and software repaints while a streaming app is active.
+/// Hides the main Tauri window shortly after Chrome/Brave launches on platforms where
+/// hiding/re-showing the main WebView does not destabilize the event loop (non-Linux).
 ///
-/// Re-checks `should_hide` both after the brief delay and inside the GTK main thread
-/// so a fast exit or app switch cannot leave the launcher hidden.
+/// On Linux X11/GTK (`#[cfg(target_os = "linux")]`), this is intentionally a no-op to prevent
+/// `tao` GTK `window.window().unwrap()` panics on visibility transitions; CPU/RAM savings on
+/// Linux come from pausing frontend CSS animations and timers while `activeApp !== null`.
 pub fn hide_main_window_if_active<F>(app_handle: &AppHandle, should_hide: Arc<F>)
 where
     F: Fn() -> bool + Send + Sync + 'static,
 {
-    let handle = app_handle.clone();
-    thread::spawn(move || {
-        let check_after_delay = Arc::clone(&should_hide);
-        run_delayed_if(
-            WINDOW_HIDE_AFTER_LAUNCH_DELAY,
-            move || check_after_delay(),
-            move || {
-                let h = handle.clone();
-                let check_on_main = Arc::clone(&should_hide);
-                let _ = handle.run_on_main_thread(move || {
-                    if check_on_main() {
-                        if let Some(window) = h.get_webview_window("main") {
-                            let _ = window.hide();
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (app_handle, should_hide);
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let handle = app_handle.clone();
+        thread::spawn(move || {
+            let check_after_delay = Arc::clone(&should_hide);
+            run_delayed_if(
+                WINDOW_HIDE_AFTER_LAUNCH_DELAY,
+                move || check_after_delay(),
+                move || {
+                    let h = handle.clone();
+                    let check_on_main = Arc::clone(&should_hide);
+                    let _ = handle.run_on_main_thread(move || {
+                        if check_on_main() {
+                            if let Some(window) = h.get_webview_window("main") {
+                                let _ = window.hide();
+                            }
                         }
-                    }
-                });
-            },
-        );
-    });
+                    });
+                },
+            );
+        });
+    }
 }
 
 /// Restores and focuses the main Tauri fullscreen window reliably across Linux (X11/Wayland)
 /// and macOS, serializing visibility transitions on the main thread and scheduling a
-/// follow-up pass once the compositor tears down Chrome's surface.
+/// follow-up pass once the compositor tears down the streaming browser's surface.
 pub fn focus_main_window<F>(app_handle: &AppHandle, is_idle: Arc<F>)
 where
     F: Fn() -> bool + Send + Sync + 'static,
@@ -105,6 +133,14 @@ where
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn linux_disables_main_window_hide_to_prevent_tao_x11_panics() {
+        #[cfg(target_os = "linux")]
+        assert!(!allows_main_window_hide_on_platform());
+        #[cfg(not(target_os = "linux"))]
+        assert!(allows_main_window_hide_on_platform());
+    }
 
     #[test]
     fn should_hide_window_matches_only_expected_active_generation() {
