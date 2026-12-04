@@ -185,10 +185,10 @@
 
     .app-row {
       display: grid;
-      grid-template-columns: repeat(2, minmax(280px, 440px));
-      gap: clamp(28px, 4vw, 52px);
+      grid-template-columns: repeat(3, minmax(220px, 380px));
+      gap: clamp(20px, 2.8vw, 38px);
       width: 100%;
-      max-width: 932px;
+      max-width: 1216px;
       justify-content: center;
     }
 
@@ -220,6 +220,10 @@
 
     .app-tile[data-app="netflix"] {
       background: radial-gradient(90% 90% at 50% 100%, rgba(229, 9, 20, 0.18), #101012 72%);
+    }
+
+    .app-tile[data-app="music"] {
+      background: radial-gradient(90% 90% at 50% 100%, rgba(29, 185, 84, 0.19), #0f1211 72%);
     }
 
     .app-tile::before {
@@ -1079,6 +1083,21 @@
             <span class="loader-text">กำลังเปิด Netflix</span>
           </div>
         </article>
+
+        <!-- DSSI Music -->
+        <article class="app-tile" id="cardMusic" data-app="music">
+          <div class="tile-brand">
+            <svg width="52" height="52" viewBox="0 0 56 56" fill="none" aria-hidden="true">
+              <rect width="56" height="56" rx="15" fill="#1DB954"></rect>
+              <path d="M36.5 16.5V33.2C36.5 36.2 34.0 38.5 30.9 38.5C27.8 38.5 25.5 36.4 25.5 33.7C25.5 31.0 27.8 29.0 30.9 29.0C32.0 29.0 33.0 29.3 33.8 29.7V21.7L23.5 24.3V36.4C23.5 39.4 21.0 41.7 17.9 41.7C14.8 41.7 12.5 39.6 12.5 36.9C12.5 34.2 14.8 32.2 17.9 32.2C19.0 32.2 20.0 32.5 20.8 32.9V19.6C20.8 18.5 21.6 17.5 22.7 17.2L34.0 14.4C35.4 14.1 36.5 15.1 36.5 16.5Z" fill="#07120B"></path>
+            </svg>
+            <span class="yt-wordmark">DSSI Music</span>
+          </div>
+          <div class="tile-loader">
+            <div class="ring-spinner"></div>
+            <span class="loader-text">กำลังเปิด DSSI Music</span>
+          </div>
+        </article>
       </div>
     </main>
 
@@ -1438,6 +1457,13 @@
             { title: "DRIVE TO SURVIVE", meta: "Documentary • 4K", desc: "เบื้องหลังการแข่งขัน Formula 1 ฤดูกาลล่าสุด" },
           ],
         },
+        music: {
+          label: "DSSI MUSIC",
+          items: [
+            { title: "DSSI Music Jukebox (/tv)", meta: "LAN Kiosk • Synced Lyrics", desc: "เปิดหน้าจอทีวีพร้อมเนื้อเพลงซิงก์เวลา คิวเพลง และ QR Code ให้คนในห้องสแกนขอเพลงได้ทันที" },
+            { title: "Auto-DJ Lounge", meta: "PipeWire / Bluetooth", desc: "เล่นเพลงต่อเนื่องอัตโนมัติพร้อมควบคุมเล่น/หยุดและระดับเสียงจากรีโมทมือถือ" },
+          ],
+        },
       };
 
       // Elements
@@ -1449,6 +1475,7 @@
 
       const cardYoutube = document.getElementById("cardYoutube");
       const cardNetflix = document.getElementById("cardNetflix");
+      const cardMusic = document.getElementById("cardMusic");
       const audioIcon = document.getElementById("audioIcon");
       const audioVolLabel = document.getElementById("audioVolLabel");
       const audioSinkShort = document.getElementById("audioSinkShort");
@@ -1500,7 +1527,7 @@
 
       const grid = [
         [btnRemote, btnAudio, btnExit],
-        [cardYoutube, cardNetflix],
+        [cardYoutube, cardNetflix, cardMusic],
       ];
 
       let toastTimer = null;
@@ -1639,6 +1666,9 @@
           document.documentElement.style.setProperty("--ambient-alpha", "0.13");
         } else if (state.row === 1 && state.col === 1) {
           document.documentElement.style.setProperty("--ambient-rgb", "229, 9, 20");
+          document.documentElement.style.setProperty("--ambient-alpha", "0.14");
+        } else if (state.row === 1 && state.col === 2) {
+          document.documentElement.style.setProperty("--ambient-rgb", "29, 185, 84");
           document.documentElement.style.setProperty("--ambient-alpha", "0.14");
         } else {
           document.documentElement.style.setProperty("--ambient-rgb", "255, 255, 255");
@@ -1868,14 +1898,16 @@
         }
 
         state.row = 1;
-        state.col = appId === "youtube" ? 0 : 1;
+        state.col = appId === "youtube" ? 0 : appId === "netflix" ? 1 : 2;
         renderFocus();
 
         state.launching = true;
-        const activeTile = appId === "youtube" ? cardYoutube : cardNetflix;
-        const otherTile = appId === "youtube" ? cardNetflix : cardYoutube;
+        const allTiles = [cardYoutube, cardNetflix, cardMusic];
+        const activeTile = appId === "youtube" ? cardYoutube : appId === "netflix" ? cardNetflix : cardMusic;
         activeTile.classList.add("is-launching");
-        otherTile.classList.add("is-locked");
+        allTiles.forEach((tile) => {
+          if (tile !== activeTile) tile.classList.add("is-locked");
+        });
 
         setTimeout(() => {
           state.launching = false;
@@ -1883,7 +1915,7 @@
           state.shelfIdx = 0;
           state.playing = true;
           activeTile.classList.remove("is-launching");
-          otherTile.classList.remove("is-locked");
+          allTiles.forEach((tile) => tile.classList.remove("is-locked"));
 
           streamingCanvas.classList.remove("yt", "nf");
           streamingCanvas.classList.add(appId === "youtube" ? "yt" : "nf");
@@ -1930,6 +1962,13 @@
         state.col = 1;
         renderFocus();
         launchApp("netflix");
+      });
+      cardMusic.addEventListener("click", (e) => {
+        e.stopPropagation();
+        state.row = 1;
+        state.col = 2;
+        renderFocus();
+        launchApp("music");
       });
 
       scrim.addEventListener("click", closeOverlays);
@@ -2056,13 +2095,11 @@
         } else if (keyName === "ArrowUp") {
           if (state.row === 1) {
             state.row = 0;
-            state.col = state.col === 0 ? 0 : 1;
             renderFocus();
           }
         } else if (keyName === "ArrowDown") {
           if (state.row === 0) {
             state.row = 1;
-            state.col = state.col >= 2 ? 1 : state.col;
             renderFocus();
           }
         } else if (keyName === "Enter") {
@@ -2119,7 +2156,7 @@
         } else if (msg.type === "mute_toggle") {
           state.audio.muted = !state.audio.muted;
           renderAudio();
-        } else if (msg.type === "launch" && (msg.appId === "youtube" || msg.appId === "netflix")) {
+        } else if (msg.type === "launch" && (msg.appId === "youtube" || msg.appId === "netflix" || msg.appId === "music")) {
           launchApp(msg.appId);
         }
       }

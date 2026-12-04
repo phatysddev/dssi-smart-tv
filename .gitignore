@@ -17,6 +17,16 @@ src-tauri/gen/schemas/
 # Runtime browser profile data
 chrome-profile/
 
+# DSSI Music Jukebox runtime, virtualenv & database hygiene (if ported under services/)
+.venv/
+__pycache__/
+.pytest_cache/
+*.db
+*.sqlite
+*.sqlite3
+services/dssi-music/backend/data/
+services/dssi-music/backend/uploads/
+
 # OS & logs
 .DS_Store
 *.log

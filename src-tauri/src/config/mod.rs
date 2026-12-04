@@ -19,6 +19,20 @@ pub const DEFAULT_CURSOR_IDLE_MS: u64 = 3_000;
 pub const MIN_CURSOR_IDLE_MS: u64 = 500;
 pub const DEFAULT_NETFLIX_SPATIAL_NAV: bool = true;
 
+/// DSSI Music Jukebox defaults & lifecycle timing constants.
+pub const DEFAULT_MUSIC_PORT: u16 = 27_420;
+pub const DEFAULT_MUSIC_AUTO_START: bool = true;
+pub const DEFAULT_MUSIC_MPV_SOCKET: &str = "/tmp/mpv-jukebox.sock";
+pub const MUSIC_HEALTH_CONNECT_TIMEOUT: Duration = Duration::from_millis(600);
+pub const MUSIC_HEALTH_IO_TIMEOUT: Duration = Duration::from_millis(800);
+pub const MUSIC_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
+pub const MUSIC_STARTUP_POLL_INTERVAL: Duration = Duration::from_millis(200);
+pub const MUSIC_SIGTERM_TIMEOUT: Duration = Duration::from_millis(2_500);
+pub const MUSIC_SIGTERM_POLL_INTERVAL: Duration = Duration::from_millis(40);
+pub const MUSIC_SIGKILL_TIMEOUT: Duration = Duration::from_millis(500);
+pub const MUSIC_SIGKILL_POLL_INTERVAL: Duration = Duration::from_millis(25);
+pub const MPV_IPC_IO_TIMEOUT: Duration = Duration::from_millis(400);
+
 /// Pairing token length (10 chars from 32-char unambiguous alphabet = 50 bits of entropy).
 pub const REMOTE_TOKEN_LENGTH: usize = 10;
 
@@ -66,6 +80,10 @@ pub const ENV_CHROME_BIN: &str = "DSSI_CHROME_BIN";
 pub const ENV_CHROME_PROFILE_DIR: &str = "DSSI_CHROME_PROFILE_DIR";
 pub const ENV_CURSOR_IDLE_MS: &str = "DSSI_CURSOR_IDLE_MS";
 pub const ENV_NETFLIX_SPATIAL_NAV: &str = "DSSI_NETFLIX_SPATIAL_NAV";
+pub const ENV_MUSIC_URL: &str = "DSSI_MUSIC_URL";
+pub const ENV_MUSIC_DIR: &str = "DSSI_MUSIC_DIR";
+pub const ENV_MUSIC_PORT: &str = "DSSI_MUSIC_PORT";
+pub const ENV_MUSIC_AUTO_START: &str = "DSSI_MUSIC_AUTO_START";
 
 /// Validated runtime configuration loaded from `DSSI_*` environment variables.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +96,10 @@ pub struct AppConfig {
     pub chrome_profile_dir: Option<PathBuf>,
     pub cursor_idle_ms: u64,
     pub netflix_spatial_nav: bool,
+    pub music_url: Option<String>,
+    pub music_dir: Option<PathBuf>,
+    pub music_port: u16,
+    pub music_auto_start: bool,
 }
 
 impl Default for AppConfig {
@@ -91,6 +113,10 @@ impl Default for AppConfig {
             chrome_profile_dir: None,
             cursor_idle_ms: DEFAULT_CURSOR_IDLE_MS,
             netflix_spatial_nav: DEFAULT_NETFLIX_SPATIAL_NAV,
+            music_url: None,
+            music_dir: None,
+            music_port: DEFAULT_MUSIC_PORT,
+            music_auto_start: DEFAULT_MUSIC_AUTO_START,
         }
     }
 }
@@ -191,6 +217,46 @@ impl AppConfig {
             }
         }
 
+        if let Some(raw) = non_empty(&lookup, ENV_MUSIC_URL) {
+            match validate_music_url(&raw) {
+                Ok(valid) => cfg.music_url = Some(valid),
+                Err(_) => eprintln!(
+                    "[config] Warning: invalid {ENV_MUSIC_URL}; ignoring and falling back to local LAN discovery."
+                ),
+            }
+        }
+
+        if let Some(raw) = non_empty(&lookup, ENV_MUSIC_DIR) {
+            let path = PathBuf::from(&raw);
+            if path.as_os_str().is_empty() || raw.contains('\0') {
+                eprintln!(
+                    "[config] Warning: invalid {ENV_MUSIC_DIR}; falling back to auto-discovery."
+                );
+            } else {
+                cfg.music_dir = Some(path);
+            }
+        }
+
+        if let Some(raw) = non_empty(&lookup, ENV_MUSIC_PORT) {
+            match parse_music_port(&raw) {
+                Ok(port) => cfg.music_port = port,
+                Err(_) => eprintln!(
+                    "[config] Warning: invalid {ENV_MUSIC_PORT}='{raw}'; using default ({})",
+                    cfg.music_port
+                ),
+            }
+        }
+
+        if let Some(raw) = non_empty(&lookup, ENV_MUSIC_AUTO_START) {
+            match parse_bool(&raw) {
+                Some(v) => cfg.music_auto_start = v,
+                None => eprintln!(
+                    "[config] Warning: invalid {ENV_MUSIC_AUTO_START}='{raw}'; using default ({})",
+                    cfg.music_auto_start
+                ),
+            }
+        }
+
         cfg
     }
 
@@ -244,6 +310,29 @@ impl AppConfig {
         if let Some(raw) = non_empty(&lookup, ENV_NETFLIX_SPATIAL_NAV) {
             cfg.netflix_spatial_nav = parse_bool(&raw).ok_or_else(|| {
                 AppError::Config(format!("ค่าคอนฟิก {ENV_NETFLIX_SPATIAL_NAV} ไม่ถูกต้อง"))
+            })?;
+        }
+
+        if let Some(raw) = non_empty(&lookup, ENV_MUSIC_URL) {
+            cfg.music_url = Some(validate_music_url(&raw)?);
+        }
+
+        if let Some(raw) = non_empty(&lookup, ENV_MUSIC_DIR) {
+            if raw.contains('\0') {
+                return Err(AppError::Config(format!(
+                    "ค่าคอนฟิก {ENV_MUSIC_DIR} ไม่ถูกต้อง"
+                )));
+            }
+            cfg.music_dir = Some(PathBuf::from(raw));
+        }
+
+        if let Some(raw) = non_empty(&lookup, ENV_MUSIC_PORT) {
+            cfg.music_port = parse_music_port(&raw)?;
+        }
+
+        if let Some(raw) = non_empty(&lookup, ENV_MUSIC_AUTO_START) {
+            cfg.music_auto_start = parse_bool(&raw).ok_or_else(|| {
+                AppError::Config(format!("ค่าคอนฟิก {ENV_MUSIC_AUTO_START} ไม่ถูกต้อง"))
             })?;
         }
 
@@ -316,6 +405,113 @@ fn parse_cursor_idle_ms(raw: &str) -> AppResult<u64> {
     Ok(val)
 }
 
+fn parse_music_port(raw: &str) -> AppResult<u16> {
+    let port = raw.parse::<u16>().map_err(|_| {
+        AppError::Config(format!("ค่าคอนฟิก {ENV_MUSIC_PORT} ไม่ถูกต้อง"))
+    })?;
+    if port == 0 {
+        return Err(AppError::Config(format!(
+            "ค่าคอนฟิก {ENV_MUSIC_PORT} ต้องอยู่ระหว่าง 1-65535"
+        )));
+    }
+    Ok(port)
+}
+
+/// Validates an explicit `DSSI_MUSIC_URL` override.
+///
+/// Strictly allows ONLY `http://` or `https://` URLs with a valid authority/host
+/// and rejects dangerous schemes (`file://`, `javascript:`, `data:`, `chrome://`, etc.),
+/// whitespace, control characters, or userinfo (`@`) injection.
+pub fn validate_music_url(raw: &str) -> AppResult<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(AppError::Config(format!(
+            "ค่าคอนฟิก {ENV_MUSIC_URL} ไม่ถูกต้อง (ต้องเป็น http:// หรือ https://)"
+        )));
+    }
+
+    let (scheme, rest) = if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("http://") {
+        ("http://", &trimmed[7..])
+    } else if trimmed.len() > 8 && trimmed[..8].eq_ignore_ascii_case("https://") {
+        ("https://", &trimmed[8..])
+    } else {
+        return Err(AppError::Config(format!(
+            "ค่าคอนฟิก {ENV_MUSIC_URL} อนุญาตเฉพาะ URL ที่ขึ้นต้นด้วย http:// หรือ https:// เท่านั้น"
+        )));
+    };
+
+    // Split authority from optional path/query/fragment
+    let auth_end = rest
+        .find(['/', '?', '#'])
+        .unwrap_or(rest.len());
+    let authority = &rest[..auth_end];
+    let remainder = &rest[auth_end..];
+
+    if authority.is_empty() || authority.contains('@') {
+        return Err(AppError::Config(format!(
+            "ค่าคอนฟิก {ENV_MUSIC_URL} มีรูปแบบโฮสต์ไม่ถูกต้อง"
+        )));
+    }
+
+    // Validate host[:port]
+    if authority.starts_with('[') {
+        let Some(close_bracket) = authority.find(']') else {
+            return Err(AppError::Config(format!(
+                "ค่าคอนฟิก {ENV_MUSIC_URL} มีรูปแบบ IPv6 ไม่ถูกต้อง"
+            )));
+        };
+        let ipv6_host = &authority[1..close_bracket];
+        if ipv6_host.parse::<std::net::Ipv6Addr>().is_err() {
+            return Err(AppError::Config(format!(
+                "ค่าคอนฟิก {ENV_MUSIC_URL} มีรูปแบบ IPv6 ไม่ถูกต้อง"
+            )));
+        }
+        let after_bracket = &authority[close_bracket + 1..];
+        if !after_bracket.is_empty() {
+            let Some(port_str) = after_bracket.strip_prefix(':') else {
+                return Err(AppError::Config(format!(
+                    "ค่าคอนฟิก {ENV_MUSIC_URL} มีรูปแบบพอร์ตไม่ถูกต้อง"
+                )));
+            };
+            parse_music_port(port_str)?;
+        }
+    } else {
+        let (host, port_opt) = match authority.rsplit_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        };
+        if host.is_empty()
+            || host.starts_with('.')
+            || host.ends_with('.')
+            || host.contains("..")
+            || !host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+        {
+            return Err(AppError::Config(format!(
+                "ค่าคอนฟิก {ENV_MUSIC_URL} มีรูปแบบโฮสต์ไม่ถูกต้อง"
+            )));
+        }
+        if let Some(port_str) = port_opt {
+            parse_music_port(port_str)?;
+        }
+    }
+
+    // Disallow query/fragment tricks on configured base URL
+    if remainder.contains('?') || remainder.contains('#') {
+        return Err(AppError::Config(format!(
+            "ค่าคอนฟิก {ENV_MUSIC_URL} ไม่ควรมี query string หรือ fragment"
+        )));
+    }
+
+    let normalized_path = remainder.trim_end_matches('/');
+    Ok(format!("{scheme}{authority}{normalized_path}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -339,6 +535,10 @@ mod tests {
         assert_eq!(cfg.chrome_profile_dir, None);
         assert_eq!(cfg.cursor_idle_ms, 3000);
         assert!(cfg.netflix_spatial_nav);
+        assert_eq!(cfg.music_url, None);
+        assert_eq!(cfg.music_dir, None);
+        assert_eq!(cfg.music_port, 27420);
+        assert!(cfg.music_auto_start);
     }
 
     #[test]
@@ -365,6 +565,10 @@ mod tests {
         map.insert("DSSI_CHROME_PROFILE_DIR", "/tmp/dssi-profile-test");
         map.insert("DSSI_CURSOR_IDLE_MS", "5000");
         map.insert("DSSI_NETFLIX_SPATIAL_NAV", "false");
+        map.insert("DSSI_MUSIC_URL", "https://music.example.com/");
+        map.insert("DSSI_MUSIC_DIR", "/opt/dssi-music");
+        map.insert("DSSI_MUSIC_PORT", "28000");
+        map.insert("DSSI_MUSIC_AUTO_START", "false");
 
         let cfg = AppConfig::try_from_lookup(lookup_from(&map)).unwrap();
         assert!(!cfg.remote_enabled);
@@ -378,6 +582,13 @@ mod tests {
         );
         assert_eq!(cfg.cursor_idle_ms, 5000);
         assert!(!cfg.netflix_spatial_nav);
+        assert_eq!(
+            cfg.music_url.as_deref(),
+            Some("https://music.example.com")
+        );
+        assert_eq!(cfg.music_dir.as_deref(), Some(Path::new("/opt/dssi-music")));
+        assert_eq!(cfg.music_port, 28000);
+        assert!(!cfg.music_auto_start);
 
         let _ = fs::remove_file(&fake_bin);
     }
@@ -425,8 +636,53 @@ mod tests {
         map.insert("DSSI_CHROME_BIN", "/nonexistent/chrome/binary");
         map.insert("DSSI_CURSOR_IDLE_MS", "50");
         map.insert("DSSI_NETFLIX_SPATIAL_NAV", "invalid-bool");
+        map.insert("DSSI_MUSIC_URL", "javascript:alert(1)");
+        map.insert("DSSI_MUSIC_PORT", "0");
+        map.insert("DSSI_MUSIC_AUTO_START", "nah");
 
         let cfg = AppConfig::load_with_fallback(lookup_from(&map));
         assert_eq!(cfg, AppConfig::default());
+    }
+
+    #[test]
+    fn validates_music_url_and_blocks_dangerous_schemes() {
+        assert_eq!(
+            validate_music_url("http://192.168.1.50:27420/").unwrap(),
+            "http://192.168.1.50:27420"
+        );
+        assert_eq!(
+            validate_music_url("https://music.dssi.example/tv/").unwrap(),
+            "https://music.dssi.example/tv"
+        );
+        assert_eq!(
+            validate_music_url("HTTP://192.168.1.50:8080").unwrap(),
+            "http://192.168.1.50:8080"
+        );
+        assert_eq!(
+            validate_music_url("http://[::1]:27420").unwrap(),
+            "http://[::1]:27420"
+        );
+
+        // Dangerous schemes & malformed URLs must be rejected
+        for bad in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "chrome://settings",
+            "ftp://192.168.1.10/music",
+            "http://user:pass@192.168.1.10:27420",
+            "http://192.168.1.10:0",
+            "http://192.168.1.10:99999",
+            "http://",
+            "https://bad host/tv",
+            "http://192.168.1.10:27420/tv?x=1",
+            "http://192.168.1.10:27420/tv#frag",
+            "http://192.168.1.10\r\n/tv",
+        ] {
+            assert!(
+                validate_music_url(bad).is_err(),
+                "expected validate_music_url to reject '{bad}'"
+            );
+        }
     }
 }

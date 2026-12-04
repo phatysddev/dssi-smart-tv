@@ -93,9 +93,13 @@ impl RemoteBridge for TauriRemoteBridge {
     }
 
     fn on_nav(&self, key: NavKey) {
-        if self.launcher.active_app_id().is_some() {
+        if let Some(active_app) = self.launcher.active_app_id() {
             if key == NavKey::Home {
                 let _ = self.launcher.close_active_app(&self.app_handle);
+            } else if key == NavKey::PlayPause && active_app == "music" {
+                if !self.launcher.toggle_music_playback() {
+                    send_os_keystroke(key);
+                }
             } else {
                 send_os_keystroke(key);
             }

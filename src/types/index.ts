@@ -1,4 +1,4 @@
-export type AppId = "youtube" | "netflix";
+export type AppId = "youtube" | "netflix" | "music";
 
 export type RemoteAction =
   | "up"

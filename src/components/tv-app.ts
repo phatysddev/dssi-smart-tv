@@ -128,10 +128,10 @@ export class TvApp extends LitElement {
 
       .app-row {
         display: grid;
-        grid-template-columns: repeat(2, minmax(280px, 440px));
-        gap: clamp(28px, 4vw, 52px);
+        grid-template-columns: repeat(3, minmax(220px, 380px));
+        gap: clamp(20px, 2.8vw, 38px);
         width: 100%;
-        max-width: 932px;
+        max-width: 1216px;
         justify-content: center;
       }
 
@@ -191,7 +191,7 @@ export class TvApp extends LitElement {
         pointer-events: auto;
       }
 
-      @media (max-width: 780px) {
+      @media (max-width: 900px) {
         .app-row {
           grid-template-columns: 1fr;
           max-width: 420px;
@@ -426,8 +426,10 @@ export class TvApp extends LitElement {
   render() {
     const ytLaunching = this.launchingApp === "youtube" || this.activeApp === "youtube";
     const nfLaunching = this.launchingApp === "netflix" || this.activeApp === "netflix";
+    const musicLaunching = this.launchingApp === "music" || this.activeApp === "music";
     const ytLocked = this.isBusy && !ytLaunching;
     const nfLocked = this.isBusy && !nfLaunching;
+    const musicLocked = this.isBusy && !musicLaunching;
 
     return html`
       <div class="ambient"></div>
@@ -463,6 +465,13 @@ export class TvApp extends LitElement {
               .focused=${this.nav.row === 1 && this.nav.col === 1}
               .launching=${nfLaunching}
               .locked=${nfLocked}
+            ></app-card>
+
+            <app-card
+              appId="music"
+              .focused=${this.nav.row === 1 && this.nav.col === 2}
+              .launching=${musicLaunching}
+              .locked=${musicLocked}
             ></app-card>
           </div>
         </main>

@@ -26,6 +26,7 @@ pub enum NavKey {
 pub enum LaunchAppId {
     Youtube,
     Netflix,
+    Music,
 }
 
 impl LaunchAppId {
@@ -33,6 +34,7 @@ impl LaunchAppId {
         match self {
             Self::Youtube => "youtube",
             Self::Netflix => "netflix",
+            Self::Music => "music",
         }
     }
 }
@@ -164,6 +166,16 @@ mod tests {
                 app_id: LaunchAppId::Netflix
             }
         );
+
+        let launch_music: ClientMessage =
+            serde_json::from_str(r#"{"type":"launch","appId":"music"}"#).unwrap();
+        assert_eq!(
+            launch_music,
+            ClientMessage::Launch {
+                app_id: LaunchAppId::Music
+            }
+        );
+        assert_eq!(LaunchAppId::Music.as_str(), "music");
 
         let mmove: ClientMessage =
             serde_json::from_str(r#"{"type":"mouse_move","dx":18,"dy":-24}"#).unwrap();

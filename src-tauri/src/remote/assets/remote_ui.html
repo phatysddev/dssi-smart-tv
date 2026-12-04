@@ -433,25 +433,27 @@
     /* 4. Quiet App Switcher Row */
     .launch-row {
       display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 10px;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
       padding-top: 2px;
     }
 
     .app-pill {
       height: 44px;
+      padding: 0 8px;
       border-radius: 14px;
       border: 1px solid var(--border);
       background: transparent;
       color: var(--text-2);
       font-family: inherit;
-      font-size: 13px;
+      font-size: 12.5px;
       font-weight: 500;
       letter-spacing: -0.01em;
       display: flex;
       align-items: center;
       justify-content: center;
-      gap: 8px;
+      gap: 6px;
+      white-space: nowrap;
       cursor: pointer;
       outline: none;
       transition: transform 120ms var(--ease), background 150ms ease, color 150ms ease, border-color 150ms ease;
@@ -610,6 +612,10 @@
           <span class="app-indicator"></span>
           <span>Netflix</span>
         </button>
+        <button class="app-pill" id="pillMusic" data-launch="music" type="button">
+          <span class="app-indicator"></span>
+          <span>Music</span>
+        </button>
       </div>
     </section>
   </div>
@@ -645,6 +651,7 @@
       const muteIcon = document.getElementById("muteIcon");
       const pillYoutube = document.getElementById("pillYoutube");
       const pillNetflix = document.getElementById("pillNetflix");
+      const pillMusic = document.getElementById("pillMusic");
       const notice = document.getElementById("notice");
 
       let ws = null;
@@ -676,6 +683,8 @@
           nowContext.textContent = "YouTube";
         } else if (state.activeApp === "netflix") {
           nowContext.textContent = "Netflix";
+        } else if (state.activeApp === "music") {
+          nowContext.textContent = "DSSI Music";
         } else {
           nowContext.textContent = "หน้าหลัก";
         }
@@ -701,6 +710,7 @@
 
         pillYoutube.classList.toggle("is-running", state.activeApp === "youtube");
         pillNetflix.classList.toggle("is-running", state.activeApp === "netflix");
+        pillMusic.classList.toggle("is-running", state.activeApp === "music");
 
         const isCursor = state.padMode === "cursor";
         trackpad.setAttribute("data-mode", state.padMode);

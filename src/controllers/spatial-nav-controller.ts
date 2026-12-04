@@ -40,7 +40,7 @@ const REMOTE_ACTION_TO_NAV: Partial<Record<RemoteAction, NavKey>> = {
  *
  * Grid layout:
  * - Row 0 = [0: Remote, 1: Audio, 2: Exit]
- * - Row 1 = [0: YouTube, 1: Netflix]
+ * - Row 1 = [0: YouTube, 1: Netflix, 2: DSSI Music]
  */
 export class SpatialNavController implements ReactiveController {
   private readonly host: ReactiveControllerHost;
@@ -78,7 +78,7 @@ export class SpatialNavController implements ReactiveController {
 
   focusAppCard(appId: AppId): void {
     this.row = 1;
-    this.col = appId === "youtube" ? 0 : 1;
+    this.col = appId === "youtube" ? 0 : appId === "netflix" ? 1 : 2;
     this.updateAmbientLight();
     this.host.requestUpdate();
   }
@@ -143,6 +143,9 @@ export class SpatialNavController implements ReactiveController {
     } else if (this.row === 1 && this.col === 1) {
       document.documentElement.style.setProperty("--ambient-rgb", "229, 9, 20");
       document.documentElement.style.setProperty("--ambient-alpha", "0.14");
+    } else if (this.row === 1 && this.col === 2) {
+      document.documentElement.style.setProperty("--ambient-rgb", "29, 185, 84");
+      document.documentElement.style.setProperty("--ambient-alpha", "0.14");
     } else {
       document.documentElement.style.setProperty("--ambient-rgb", "255, 255, 255");
       document.documentElement.style.setProperty("--ambient-alpha", "0.05");
@@ -197,7 +200,7 @@ export class SpatialNavController implements ReactiveController {
     // Home Launcher (locked while launching or streaming app is active)
     if (this.callbacks.isBusy()) return;
 
-    const rowLen = this.row === 0 ? 3 : 2;
+    const rowLen = 3;
     if (key === "ArrowRight") {
       this.col = ((this.col + 1) % rowLen) as FocusCol;
       this.updateAmbientLight();
@@ -209,14 +212,12 @@ export class SpatialNavController implements ReactiveController {
     } else if (key === "ArrowUp") {
       if (this.row === 1) {
         this.row = 0;
-        this.col = this.col === 0 ? 0 : 1;
         this.updateAmbientLight();
         this.host.requestUpdate();
       }
     } else if (key === "ArrowDown") {
       if (this.row === 0) {
         this.row = 1;
-        this.col = (this.col >= 2 ? 1 : this.col) as 0 | 1;
         this.updateAmbientLight();
         this.host.requestUpdate();
       }
@@ -292,8 +293,10 @@ export class SpatialNavController implements ReactiveController {
       this.openExit();
     } else if (this.row === 1 && this.col === 0) {
       this.callbacks.onLaunch("youtube");
-    } else {
+    } else if (this.row === 1 && this.col === 1) {
       this.callbacks.onLaunch("netflix");
+    } else {
+      this.callbacks.onLaunch("music");
     }
   }
 

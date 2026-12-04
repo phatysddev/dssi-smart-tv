@@ -1,19 +1,28 @@
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::launcher::AppLauncher;
 use tauri::{AppHandle, State};
 
 #[tauri::command(rename_all = "camelCase")]
-pub fn launch_app(
+pub async fn launch_app(
     app: AppHandle,
     launcher: State<'_, AppLauncher>,
     app_id: String,
 ) -> AppResult<()> {
-    launcher.launch_app(&app, &app_id)
+    let launcher = launcher.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || launcher.launch_app(&app, &app_id))
+        .await
+        .map_err(|_| AppError::Process("เกิดข้อผิดพลาดขณะเปิดแอปพลิเคชัน".to_string()))?
 }
 
 #[tauri::command]
-pub fn close_active_app(app: AppHandle, launcher: State<'_, AppLauncher>) -> AppResult<()> {
-    launcher.close_active_app(&app)
+pub async fn close_active_app(
+    app: AppHandle,
+    launcher: State<'_, AppLauncher>,
+) -> AppResult<()> {
+    let launcher = launcher.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || launcher.close_active_app(&app))
+        .await
+        .map_err(|_| AppError::Process("เกิดข้อผิดพลาดขณะปิดแอปพลิเคชัน".to_string()))?
 }
 
 #[tauri::command]

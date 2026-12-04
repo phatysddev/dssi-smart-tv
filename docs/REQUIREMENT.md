@@ -36,7 +36,7 @@
 
 ### FR-1: หน้าจอ Home Launcher (Frontend — Lit)
 - **FR-1.1 App Cards:**
-  - แสดงการ์ดแอปสตรีมมิ่งหลัก 2 ตัวขนาดใหญ่ อ่านง่ายจากระยะไกลแบบ **10-foot UI** ได้แก่ **YouTube** และ **Netflix**
+  - แสดงการ์ดแอปพลิเคชันหลัก 3 ตัวขนาดใหญ่แบบ 3 คอลัมน์สมดุล อ่านง่ายจากระยะไกลแบบ **10-foot UI** ได้แก่ **YouTube**, **Netflix** และ **DSSI Music**
 - **FR-1.2 Top Status Bar:**
   - แสดงปุ่ม **รีโมทมือถือ (Mobile Remote)** พร้อมตัวบ่งชี้สถานะเมื่อมีสมาร์ทโฟนเชื่อมต่ออยู่ (สำหรับกดเปิดดู QR Code)
   - แสดงสถานะระดับเสียง และช่องสัญญาณเสียงปัจจุบัน (Audio Output Sink)
@@ -65,7 +65,12 @@
     - รองรับ 2D Nearest-Neighbor Spatial Navigation บนหน้าเลือกโปรไฟล์ หน้าเลือกปกหนัง พร้อมกรอบ Focus สีขาวขอบมน Minimal เลื่อนหน้าจอ (`scrollIntoView`) และกดลูกศรเลื่อนแถว Carousel (`.handleNext` / `.handlePrev`) อัตโนมัติเมื่อสุดขอบจอ
     - รองรับ Input Field Safety (ไม่แย่งปุ่มลูกศรขณะพิมพ์ใน `<input>` / `<textarea>`) และ Modal Focus Trap (จำกัดกรอบ Focus ใน `.previewModal--wrapper` / `[role="dialog"]` พร้อมโฟกัสปุ่ม **"เล่น"** ทันที)
     - บนหน้าเล่นวิดีโอ (`/watch/*`) ซ่อนกรอบ Focus อัตโนมัติ และให้กด `OK` (`Enter`) กดปุ่มชั่วคราว **Skip Intro / Skip Recap / Next Episode** (`[data-uia*="skip"]`, `[data-uia*="next-episode"]`) ได้ทันที รวมถึงซ่อนกรอบ Focus อัตโนมัติเมื่อขยับเมาส์จริงในโหมดเคอร์เซอร์
-- **FR-2.4 Isolated TV Browser Profile:**
+- **FR-2.4 Launch DSSI Music (LAN Kiosk Jukebox + Smart Service Discovery):**
+  - เชื่อมต่อหรือสตาร์ทบริการ **DSSI Music Jukebox** (FastAPI + `mpv`) อัตโนมัติผ่าน `music_service.rs`:
+    - หากกำหนด `DSSI_MUSIC_URL` (ต้องผ่านการตรวจสอบว่าขึ้นต้นด้วย `http://` หรือ `https://` เท่านั้น ป้องกัน scheme injection): เปิด `<DSSI_MUSIC_URL>/tv` โดยตรงโดยไม่ spawn backend ภายในเครื่อง
+    - โหมดท้องถิ่น (Local LAN): ตรวจสอบสุขภาพ `http://127.0.0.1:<DSSI_MUSIC_PORT>/api/health` ก่อน หากมีบริการรันอยู่แล้ว (เช่น `jukebox.service`) ให้ใช้งานทันทีโดยไม่ spawn ซ้ำ แต่หากยังไม่รันและ `DSSI_MUSIC_AUTO_START=true` ให้ Rust spawn `.venv/bin/uvicorn` จาก `DSSI_MUSIC_DIR/backend` (พร้อม `sanitize_child_env`, `process_group(0)` และ `PR_SET_PDEATHSIG` บน Linux) รอจน health-check ผ่านแล้วเปิด `google-chrome-stable` โหมด `--kiosk` ไปยัง `http://<LAN_IP>:<DSSI_MUSIC_PORT>/tv` (ใช้ LAN IPv4 จาก `detect_local_ipv4()` ห้ามใช้ `127.0.0.1` เพื่อให้ QR Code ขอเพลงบนจอทีวีสแกนจากมือถือได้จริง) โดย**ไม่ปลอม UA** และ**ไม่เปิด `--remote-debugging-port`**
+    - **Audio Clash Prevention:** เมื่อปิดหน้าจอ DSSI Music หรือสลับไปยัง YouTube/Netflix ระบบต้องสั่งพัก `mpv` ผ่าน Unix IPC socket (`/tmp/mpv-jukebox.sock`) และหยุดโปรเซส `uvicorn` ที่ Launcher เป็นผู้ spawn ไว้ทันที เพื่อป้องกันเสียงเพลงตีกันกับแอปสตรีมมิ่ง
+- **FR-2.5 Isolated TV Browser Profile:**
   - บังคับระบุ `--user-data-dir=~/.local/share/smarttv-launcher/chrome-profile` แยกออกจากโปรไฟล์ Chrome หลักของผู้ใช้บนเครื่อง:
     1. เพื่อจดจำสถานะการ Login ของ YouTube และ Netflix แยกเป็นสัดส่วนสำหรับโหมดทีวี
     2. เพื่อให้โปรเซส Chrome รันแยกเป็นอิสระ ทำให้ฝั่ง Rust ถือครอง `Child` PID ได้อย่างแม่นยำ ไม่ถูกส่งต่อ (Delegate) ไปรวมกับหน้าต่าง Chrome เดิมของระบบแล้วจบโปรเซสตัวเองทิ้ง
@@ -75,7 +80,7 @@
     - `--no-default-browser-check`
     - `--disable-session-crashed-bubble`
     - `--autoplay-policy=no-user-gesture-required`
-- **FR-2.5 Return to Home (Kill Active App):**
+- **FR-2.6 Return to Home (Kill Active App):**
   - ลงทะเบียน Global Shortcut ได้แก่ `F12` และ `Alt+Home`
   - **ข้อห้ามสำคัญ:** **ห้ามใช้ปุ่ม `ESC`** เป็น Global Shortcut เด็ดขาด เนื่องจากชนกับปุ่มย้อนกลับภายในเว็บแอป YouTube TV และ Netflix
   - เมื่อกดปุ่มลัดดังกล่าว (หรือกดปุ่ม `Home` บนรีโมทมือถือ) ให้ฝั่ง Rust ส่งสัญญาณ `SIGTERM` ไปปิดโปรเซส Chrome อย่างนุ่มนวล จากนั้นดึงหน้าต่าง Tauri กลับมาอยู่ด้านหน้าสุดพร้อมรับ Focus (`window.set_focus()`)
@@ -97,20 +102,20 @@
   - แสดง **QR Code ความคมชัดสูง** (สร้างแบบ Offline SVG จาก URL `http://<LAN_IP>:<PORT>/?t=<TOKEN>`) พร้อมแสดง URL, รหัสจับคู่ และสถานะจำนวนมือถือที่เชื่อมต่ออยู่แบบเรียลไทม์ (`รอการสแกน...` หรือ `เชื่อมต่อแล้ว N เครื่อง`)
 - **FR-4.3 Mobile Web Remote UI (หน้าเว็บไซต์รีโมทบนมือถือ):**
   - หน้าเว็บที่เปิดบนเบราว์เซอร์มือถือ (iOS Safari / Android Chrome) ต้องเป็นธีมมืด (OLED Dark UI) เต็มจอ `100dvh` กดใช้งานมือเดียวได้สะดวก ป้องกันการแตะรัวแล้วหน้าจอซูม (`touch-action: manipulation`) และสั่นตอบสนองเบาๆ (`navigator.vibrate`) เมื่อกดปุ่ม:
-    1. **Connection & Now-Playing Header:** แสดงสถานะการเชื่อมต่อกับทีวี และสถานะปัจจุบัน (`หน้าหลัก`, `กำลังเล่น YouTube`, หรือ `กำลังเล่น Netflix`)
+    1. **Connection & Now-Playing Header:** แสดงสถานะการเชื่อมต่อกับทีวี และสถานะปัจจุบัน (`หน้าหลัก`, `YouTube`, `Netflix`, หรือ `DSSI Music`)
     2. **Hybrid D-Pad / Precision Trackpad Cursor Surface:**
        - ปุ่ม Pill ขนาดกะทัดรัดบนมุมแผ่นสัมผัสสำหรับสลับระหว่างโหมด **`ทิศทาง`** (ปัดหรือแตะขอบ `ขึ้น/ลง/ซ้าย/ขวา` และแตะกลาง `OK`) และโหมด **`เคอร์เซอร์`** (แสดงเด่นขึ้นเมื่อเปิดแอปสตรีมมิ่ง)
        - ในโหมด **`เคอร์เซอร์`**: ลาก 1 นิ้วขยับลูกศรเมาส์จริงแบบ Relative พร้อม Pointer Acceleration นุ่มนวล 60fps (`requestAnimationFrame`), แตะ 1 นิ้วส่งคลิกซ้าย (`Left Click`), ลาก 2 นิ้วขึ้น/ลงหมุนลูกกลิ้งเลื่อนหน้า (`Scroll Wheel`)
-    3. **Navigation & Media Row:** ปุ่ม `ย้อนกลับ (Back)`, `หน้าหลัก (Home)` และ `เล่น/หยุด (Play/Pause)`
+    3. **Navigation & Media Row:** ปุ่ม `ย้อนกลับ (Back)`, `หน้าหลัก (Home)` และ `เล่น/หยุด (Play/Pause)` (เมื่ออยู่ใน DSSI Music ปุ่ม `เล่น/หยุด` ส่งคำสั่งตรงเข้า `mpv` IPC เพื่อควบคุมเพลงทันที)
     4. **Volume & Mute Controls:** ปุ่มลดเสียง `Vol -`, เพิ่มเสียง `Vol +` และปุ่ม `Mute` ที่ซิงก์ตัวเลข `%` เสียงจริงกับทีวีแบบสองทาง (Bidirectional Sync)
-    5. **Quick Launchers:** ปุ่มลัดสั่งเปิด `YouTube` และ `Netflix` จากหน้าจอมือถือได้โดยตรง
-- **FR-4.4 Dual-Context Command Routing (ควบคุมได้ทั้งหน้า Home และขณะดู YouTube/Netflix):**
+    5. **Quick Launchers:** ปุ่มลัดสั่งเปิด `YouTube`, `Netflix` และ `Music` จากหน้าจอมือถือได้โดยตรง
+- **FR-4.4 Dual-Context Command Routing (ควบคุมได้ทั้งหน้า Home และขณะเปิด YouTube/Netflix/DSSI Music):**
   - **เมื่ออยู่บนหน้า Home Launcher (`activeApp == null`):** ส่งคำสั่งจากมือถือผ่าน Tauri Event ไปควบคุมการเลื่อน Focus การ์ดแอป การเปิด/ปิดแผ่นเมนู และการกดตกลงบน Lit UI โดยตรง
-  - **เมื่อกำลังดูแอปสตรีมมิ่ง (`activeApp != null`):**
-    - ปุ่ม `Up`, `Down`, `Left`, `Right`, `OK` (`Enter`), `Back` (`Escape`), `Play/Pause` (`Space`): ฝั่ง Rust จำลองการกดปุ่มคีย์บอร์ดระดับ OS (Synthetic Keystroke ผ่าน `libxdo` แบบ Cached Handle บน Linux / `osascript` บน macOS) ส่งเข้าหน้าต่าง Chrome Kiosk เพื่อให้เลื่อนเลือกหนังและควบคุมการเล่นใน YouTube TV / Netflix ได้ทันที
+  - **เมื่อกำลังใช้งานแอป (`activeApp != null`):**
+    - ปุ่ม `Up`, `Down`, `Left`, `Right`, `OK` (`Enter`), `Back` (`Escape`), `Play/Pause` (`Space` หรือ `mpv` IPC toggle เมื่อเปิด DSSI Music): ฝั่ง Rust จำลองการกดปุ่มคีย์บอร์ดระดับ OS (Synthetic Keystroke ผ่าน `libxdo` แบบ Cached Handle บน Linux / `osascript` บน macOS) ส่งเข้าหน้าต่าง Chrome Kiosk เพื่อให้ควบคุม YouTube TV / Netflix / DSSI Music `/tv` ได้ทันที
     - คำสั่งโหมด **`เคอร์เซอร์`** (`mouse_move`, `mouse_click`, `mouse_scroll`): จำลองการขยับเมาส์ คลิก และ Scroll ระดับ OS อย่างปลอดภัย (บน Linux ผ่าน Cached `libxdo` + fallback `xdotool`; บน macOS Apple Silicon ผ่าน CoreGraphics FFI `CGEventCreateMouseEvent` / `CGEventCreateScrollWheelEvent`) พร้อม Clamp ค่าขอบเขตและแยก Bucket ของ Rate Limiter สำหรับ Pointer Stream (≤ 90 events/sec) ออกจากคำสั่งกดปุ่มทั่วไป (≤ 20 commands/sec)
-    - ปุ่ม **`Home`:** เรียก `close_active_app()` เพื่อปิด Chrome (`SIGTERM`) และสลับกลับมาหน้าหลักของทีวีทันที
-  - **คำสั่งระดับระบบ (ทำงานได้ทุกเวลา):** ปุ่ม `Vol +`, `Vol -`, `Mute` ปรับเสียงระบบจริงทันที และปุ่มลัด `YouTube` / `Netflix` สั่งเปิดหรือสลับแอปสตรีมมิ่งได้จากทุกหน้า
+    - ปุ่ม **`Home`:** เรียก `close_active_app()` เพื่อปิด Chrome (`SIGTERM`), พัก/ปิด DSSI Music (ถ้าเปิดอยู่) และสลับกลับมาหน้าหลักของทีวีทันที
+  - **คำสั่งระดับระบบ (ทำงานได้ทุกเวลา):** ปุ่ม `Vol +`, `Vol -`, `Mute` ปรับเสียงระบบจริงทันที และปุ่มลัด `YouTube` / `Netflix` / `Music` สั่งเปิดหรือสลับแอปได้จากทุกหน้า
 
 ---
 
@@ -118,7 +123,7 @@
 
 - **NFR-1 Window Mode:** หน้าต่างแอปเปิดขึ้นมาในโหมดเต็มจอไร้ขอบ (`"fullscreen": true`, `"decorations": false`) ทันทีตั้งแต่เริ่มต้น โดยไม่มี Title Bar หรือกรอบหน้าต่างของ Ubuntu โผล่มาบัง
 - **NFR-2 Cursor Auto-Hide:** ซ่อนเคอร์เซอร์ลูกศรเมาส์อัตโนมัติบนหน้า Launcher หากไม่มีการขยับเมาส์ต่อเนื่องเกิน **3 วินาที** เพื่อมอบประสบการณ์เสมือนทีวีจริง และแสดงเคอร์เซอร์กลับมาทันทีเมื่อขยับเมาส์
-- **NFR-3 Clean Shutdown:** หากผู้ใช้ปิดแอป Tauri ในขณะที่โปรเซสลูก (`google-chrome-stable`, `systemd-inhibit`) หรือ Local Remote Server ยังทำงานอยู่ ฝั่ง Rust ต้องปิดเซิร์ฟเวอร์และตามเก็บกวาด (Cleanup / Terminate) โปรเซสลูกทั้งหมดอย่างหมดจด ไม่ปล่อยให้ค้างเป็น Orphan หรือ Zombie Process
+- **NFR-3 Clean Shutdown:** หากผู้ใช้ปิดแอป Tauri ในขณะที่โปรเซสลูก (`google-chrome-stable`, `uvicorn`/`mpv` ของ DSSI Music ที่ Launcher เป็นผู้ spawn, `systemd-inhibit`) หรือ Local Remote Server ยังทำงานอยู่ ฝั่ง Rust ต้องปิดเซิร์ฟเวอร์และตามเก็บกวาด (Cleanup / Terminate) โปรเซสลูกทั้งหมดอย่างหมดจด ไม่ปล่อยให้ค้างเป็น Orphan หรือ Zombie Process
 - **NFR-4 Packaging:** โปรเจกต์สามารถสั่ง `cargo tauri build` เพื่อสร้างไฟล์ติดตั้ง `.deb` และ `AppImage` บน Ubuntu (และ `.dmg` บน macOS Apple Silicon) ได้ทันที
 - **NFR-5 Remote Latency & LAN Security:** การส่งคำสั่งปุ่มกดจากเว็บรีโมทผ่าน WebSocket ต้องตอบสนองรวดเร็วในระดับ Real-time (`< 50 ms` บนวง Wi-Fi ปกติ), มีระบบ Auto-reconnect เมื่อจอมือถือดับแล้วเปิดใหม่ และตรวจสอบ Session Token ทุกครั้งก่อนรับคำสั่ง WebSocket
 
@@ -130,22 +135,22 @@
 
 | Command (`invoke`) | Arguments | Return | หน้าที่ของฝั่ง Rust |
 | :--- | :--- | :--- | :--- |
-| `launch_app` | `{ appId: "youtube" \| "netflix" }` | `Result<(), String>` | ตรวจสอบและปิดแอปเก่า (ถ้ามี) จากนั้น spawn `google-chrome-stable` พร้อมโปรไฟล์แยกและ flags เฉพาะตัวของแอปนั้น |
-| `close_active_app` | — | `Result<(), String>` | ส่งสัญญาณ `SIGTERM` ปิดโปรเซส Chrome ที่กำลังรันอยู่ แล้วดึงหน้าต่าง Tauri กลับมา Focus (`window.set_focus()`) |
-| `get_active_app` | — | `Option<String>` | คืนค่าแอปสตรีมมิ่งที่กำลังเปิดอยู่ (`"youtube"` \| `"netflix"` \| `null`) |
+| `launch_app` | `{ appId: "youtube" \| "netflix" \| "music" }` | `Result<(), String>` | ตรวจสอบและปิดแอปเก่า (ถ้ามี พร้อมพัก/ปิด DSSI Music เพื่อกันเสียงตีกัน) จากนั้นเตรียมบริการ (สำหรับ `music`) และ spawn `google-chrome-stable` พร้อมโปรไฟล์แยกและ flags เฉพาะตัวของแอปนั้น |
+| `close_active_app` | — | `Result<(), String>` | ส่งสัญญาณ `SIGTERM` ปิดโปรเซส Chrome ที่กำลังรันอยู่ (และพัก/ปิด DSSI Music หากเปิดอยู่) แล้วดึงหน้าต่าง Tauri กลับมา Focus (`window.set_focus()`) |
+| `get_active_app` | — | `Option<String>` | คืนค่าแอปที่กำลังเปิดอยู่ (`"youtube"` \| `"netflix"` \| `"music"` \| `null`) |
 | `get_audio_status` | — | `Result<AudioStatus, String>` | อ่านระดับเสียง (`volume`, `muted`) และรายชื่อ Audio Sinks ทั้งหมดพร้อมระบุตัวหลัก |
 | `set_volume` | `{ volume: u8 }` *(0–100)* | `Result<(), String>` | สั่งปรับระดับเสียงระบบพร้อมปลด Mute และ broadcast สถานะใหม่ไปยังรีโมทมือถือ |
 | `set_mute` | `{ muted: bool }` | `Result<(), String>` | สั่งเปิด/ปิดเสียงระบบและ broadcast สถานะใหม่ไปยังรีโมทมือถือ |
 | `set_audio_sink` | `{ sinkId: String }` | `Result<(), String>` | สลับช่องสัญญาณเสียงหลัก (เช่น ออก HDMI) |
 | `get_remote_info` | — | `Result<RemoteServerInfo, String>` | คืนค่า `{ url, qrSvg, ip, port, token, connectedCount }` สำหรับแสดงในหน้าต่างสแกน QR Code |
 | `regenerate_remote_token` | — | `Result<RemoteServerInfo, String>` | สุ่ม Token ใหม่ ตัดการเชื่อมต่อ WebSocket ของรีโมทเดิมทั้งหมด และคืนค่า QR Code ใหม่ |
-| `quit_launcher` | — | `Result<(), String>` | ปิด Remote Server + เคลียร์โปรเซสลูกทั้งหมด (`Chrome` + `systemd-inhibit`) แล้วสั่งปิดแอป Tauri |
+| `quit_launcher` | — | `Result<(), String>` | ปิด Remote Server + เคลียร์โปรเซสลูกทั้งหมด (`Chrome` + `dssi-music` ที่ spawn ไว้ + `systemd-inhibit`) แล้วสั่งปิดแอป Tauri |
 
 ### 4.2 Backend → Frontend Tauri Events (`emit` / `listen`)
 
 | Event Name | Payload | คำอธิบาย |
 | :--- | :--- | :--- |
-| `app-state-changed` | `{ activeApp: "youtube" \| "netflix" \| null }` | แจ้ง Lit Frontend เมื่อแอปสตรีมมิ่งเริ่มทำงานหรือปิดตัวลง |
+| `app-state-changed` | `{ activeApp: "youtube" \| "netflix" \| "music" \| null }` | แจ้ง Lit Frontend เมื่อแอปเริ่มทำงานหรือปิดตัวลง |
 | `remote-clients-changed` | `{ connectedCount: number }` | แจ้ง Lit Frontend เมื่อมีมือถือเชื่อมต่อหรือหลุดจาก WebSocket เพื่ออัปเดตไฟสถานะบน Topbar และแผ่น QR Code |
 | `remote-command` | `{ action: "up" \| "down" \| "left" \| "right" \| "select" \| "back" }` | ส่งปุ่มควบคุมจากมือถือให้ Lit Frontend ประมวลผลเมื่ออยู่บนหน้า Home Launcher (`activeApp == null`) |
 | `audio-state-changed` | `AudioStatus` | ซิงก์ค่าระดับเสียง/Mute บนหน้าจอทีวีทันทีเมื่อผู้ใช้กดปรับเสียงจากรีโมทมือถือ |
@@ -157,9 +162,9 @@
   - **Phone → TV (Client Message):**
     - `{ "type": "nav", "key": "up" | "down" | "left" | "right" | "select" | "back" | "home" | "play_pause" }`
     - `{ "type": "volume", "delta": -5 | 5 }` หรือ `{ "type": "mute_toggle" }`
-    - `{ "type": "launch", "appId": "youtube" | "netflix" }`
+    - `{ "type": "launch", "appId": "youtube" | "netflix" | "music" }`
     - `{ "type": "mouse_move", "dx": -250..250, "dy": -250..250 }` *(บังคับ Clamp ฝั่งเซิร์ฟเวอร์)*
     - `{ "type": "mouse_click", "button": "left" | "right" }`
     - `{ "type": "mouse_scroll", "dy": -15..15 }` *(บวก = เลื่อนลง, ลบ = เลื่อนขึ้น; บังคับ Clamp ฝั่งเซิร์ฟเวอร์)*
   - **TV → Phone (Server Broadcast State):**
-    - `{ "type": "state", "activeApp": "youtube" | "netflix" | null, "volume": 70, "muted": false, "connectedCount": 1 }`
+    - `{ "type": "state", "activeApp": "youtube" | "netflix" | "music" | null, "volume": 70, "muted": false, "connectedCount": 1 }`

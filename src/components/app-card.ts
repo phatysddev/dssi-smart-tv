@@ -55,6 +55,10 @@ export class AppCard extends LitElement {
         background: radial-gradient(90% 90% at 50% 100%, rgba(229, 9, 20, 0.18), #101012 72%);
       }
 
+      .app-tile[data-app="music"] {
+        background: radial-gradient(90% 90% at 50% 100%, rgba(29, 185, 84, 0.19), #0f1211 72%);
+      }
+
       /* Specular glass edge */
       .app-tile::before {
         content: "";
@@ -90,7 +94,9 @@ export class AppCard extends LitElement {
       .tile-brand {
         display: flex;
         align-items: center;
-        gap: 18px;
+        justify-content: center;
+        gap: clamp(12px, 1.4vw, 18px);
+        padding: 0 20px;
         transition:
           transform 340ms var(--ease-out),
           opacity 220ms ease;
@@ -105,11 +111,29 @@ export class AppCard extends LitElement {
         transform: scale(0.95);
       }
 
-      .yt-wordmark {
-        font-size: clamp(32px, 3vw, 42px);
+      .brand-wordmark {
+        font-size: clamp(24px, 2.4vw, 38px);
         font-weight: 700;
         letter-spacing: -0.035em;
         color: #ffffff;
+        white-space: nowrap;
+      }
+
+      .yt-icon {
+        width: clamp(46px, 4.2vw, 60px);
+        height: auto;
+        flex-shrink: 0;
+      }
+
+      .nf-logo {
+        width: clamp(132px, 13vw, 176px);
+        height: auto;
+      }
+
+      .music-icon {
+        width: clamp(44px, 4vw, 56px);
+        height: auto;
+        flex-shrink: 0;
       }
 
       /* FR-1.4 Loading State */
@@ -155,13 +179,31 @@ export class AppCard extends LitElement {
   ];
 
   private get displayName(): string {
-    return this.appId === "youtube" ? "YouTube" : "Netflix";
+    switch (this.appId) {
+      case "youtube":
+        return "YouTube";
+      case "netflix":
+        return "Netflix";
+      case "music":
+        return "DSSI Music";
+    }
+  }
+
+  private get focusCol(): 0 | 1 | 2 {
+    switch (this.appId) {
+      case "youtube":
+        return 0;
+      case "netflix":
+        return 1;
+      case "music":
+        return 2;
+    }
   }
 
   private handleMouseEnter(): void {
     this.dispatchEvent(
       new CustomEvent("focus-target", {
-        detail: { row: 1, col: this.appId === "youtube" ? 0 : 1 },
+        detail: { row: 1, col: this.focusCol },
         bubbles: true,
         composed: true,
       }),
@@ -199,28 +241,39 @@ export class AppCard extends LitElement {
         <div class="tile-brand">
           ${this.appId === "youtube"
             ? html`
-                <svg width="64" height="45" viewBox="0 0 64 45" fill="none" aria-hidden="true">
+                <svg class="yt-icon" width="64" height="45" viewBox="0 0 64 45" fill="none" aria-hidden="true">
                   <rect width="64" height="45" rx="12" fill="#FF0033"></rect>
                   <path d="M26 14.5L42 22.5L26 30.5V14.5Z" fill="#FFFFFF"></path>
                 </svg>
-                <span class="yt-wordmark">YouTube</span>
+                <span class="brand-wordmark">YouTube</span>
               `
-            : html`
-                <svg width="184" height="50" viewBox="0 0 184 50" fill="none" aria-label="Netflix">
-                  <text
-                    x="50%"
-                    y="38"
-                    text-anchor="middle"
-                    fill="#E50914"
-                    font-family="-apple-system, BlinkMacSystemFont, 'Inter', sans-serif"
-                    font-size="42"
-                    font-weight="800"
-                    letter-spacing="0.06em"
-                  >
-                    NETFLIX
-                  </text>
-                </svg>
-              `}
+            : this.appId === "netflix"
+              ? html`
+                  <svg class="nf-logo" width="184" height="50" viewBox="0 0 184 50" fill="none" aria-label="Netflix">
+                    <text
+                      x="50%"
+                      y="38"
+                      text-anchor="middle"
+                      fill="#E50914"
+                      font-family="-apple-system, BlinkMacSystemFont, 'Inter', sans-serif"
+                      font-size="42"
+                      font-weight="800"
+                      letter-spacing="0.06em"
+                    >
+                      NETFLIX
+                    </text>
+                  </svg>
+                `
+              : html`
+                  <svg class="music-icon" width="56" height="56" viewBox="0 0 56 56" fill="none" aria-hidden="true">
+                    <rect width="56" height="56" rx="15" fill="#1DB954"></rect>
+                    <path
+                      d="M36.5 16.5V33.2C36.5 36.2 34.0 38.5 30.9 38.5C27.8 38.5 25.5 36.4 25.5 33.7C25.5 31.0 27.8 29.0 30.9 29.0C32.0 29.0 33.0 29.3 33.8 29.7V21.7L23.5 24.3V36.4C23.5 39.4 21.0 41.7 17.9 41.7C14.8 41.7 12.5 39.6 12.5 36.9C12.5 34.2 14.8 32.2 17.9 32.2C19.0 32.2 20.0 32.5 20.8 32.9V19.6C20.8 18.5 21.6 17.5 22.7 17.2L34.0 14.4C35.4 14.1 36.5 15.1 36.5 16.5Z"
+                      fill="#07120B"
+                    ></path>
+                  </svg>
+                  <span class="brand-wordmark">DSSI Music</span>
+                `}
         </div>
         <div class="tile-loader">
           <div class="ring-spinner"></div>

@@ -8,7 +8,7 @@
 
 ## 1. Project Summary & Stack
 
-- **เป้าหมาย:** แอปพลิเคชัน Smart TV Launcher (Big Picture Mode / 10-foot UI) บน Ubuntu Linux (พร้อมรองรับ macOS Apple Silicon) สำหรับเปิดใช้งาน YouTube TV และ Netflix แบบเต็มจอเสมือนสมาร์ททีวี พร้อมระบบ **สแกน QR Code ใช้สมาร์ทโฟนเป็นรีโมท (Mobile Web Remote)** ผ่านวง Wi-Fi / LAN เดียวกัน
+- **เป้าหมาย:** แอปพลิเคชัน Smart TV Launcher (Big Picture Mode / 10-foot UI) บน Ubuntu Linux (พร้อมรองรับ macOS Apple Silicon) สำหรับเปิดใช้งาน YouTube TV, Netflix และ DSSI Music Jukebox แบบเต็มจอเสมือนสมาร์ททีวี พร้อมระบบ **สแกน QR Code ใช้สมาร์ทโฟนเป็นรีโมท (Mobile Web Remote)** ผ่านวง Wi-Fi / LAN เดียวกัน
 - **Frontend:** **Lit** (`LitElement` + Reactive Controllers) + **TypeScript** + **Vite** (และหน้าเว็บ Mobile Remote แบบ Self-contained HTML/CSS/JS เสิร์ฟจาก Rust)
 - **Backend:** **Tauri v2** + **Rust** (รวม Embedded Local HTTP + WebSocket Server ผ่าน `axum` + `tokio`)
 - **Target OS:** Ubuntu Linux เป็นหลัก (`google-chrome-stable`, PipeWire `wpctl` / fallback `pactl`, `systemd-inhibit`, `libxdo`/`xdotool`) และรองรับ macOS Apple Silicon (`aarch64-apple-darwin` ด้วย `osascript`, CoreGraphics FFI, `caffeinate`, `SwitchAudioSource`)
@@ -51,7 +51,7 @@ dssi-smart-tv/
 │   └── components/
 │       ├── tv-app.ts               # Root shell เชื่อม Controllers, IPC และ render overlays
 │       ├── status-bar.ts           # ปุ่ม Remote QR, สถานะเสียง/Audio Sink, ปุ่ม Exit, นาฬิกา
-│       ├── app-card.ts             # การ์ดแอปขนาดใหญ่ (YouTube, Netflix) พร้อม Focus/Loading states
+│       ├── app-card.ts             # การ์ดแอปขนาดใหญ่ (YouTube, Netflix, DSSI Music) พร้อม Focus/Loading states
 │       ├── remote-sheet.ts         # แผ่นแสดง QR Code (sandboxed <img data:image/svg+xml>)
 │       ├── audio-sheet.ts          # แผ่นปรับเสียง Mute และสลับช่องสัญญาณออก
 │       ├── exit-dialog.ts          # กล่องยืนยันออกจากโหมดทีวี
@@ -77,6 +77,7 @@ dssi-smart-tv/
         │   ├── mod.rs              # State & lifecycle orchestration (`AppLauncher`)
         │   ├── chrome.rs           # Binary resolution, `0700` profile perms, kiosk flags, env sanitization
         │   ├── lock.rs             # `SingletonLock` validation & stale lock cleanup
+        │   ├── music_service.rs    # DSSI Music Jukebox discovery, auto-start (`uvicorn`), `mpv` IPC pause/toggle & cleanup
         │   ├── netflix_nav.rs      # Loopback-only (`127.0.0.1`) CDP injector สำหรับ `https://*.netflix.com/*`
         │   ├── window.rs           # Cross-platform fullscreen focus restoration
         │   └── assets/
@@ -115,10 +116,11 @@ dssi-smart-tv/
 1. **Single Active App Guarantee (`FR-2.1`):** เก็บสถานะโปรเซส Chrome ไว้ใน `AppLauncher` พร้อม `op_lock` ป้องกัน Race Condition และปิดโปรเซสเก่าให้จบก่อนเปิดแอปใหม่เสมอ
 2. **Isolated Chrome Profile (`0700`) (`FR-2.4`):**
    - บังคับส่ง `--user-data-dir=<HOME>/.local/share/smarttv-launcher/chrome-profile` (หรือ `DSSI_CHROME_PROFILE_DIR`) พร้อมตั้งสิทธิ์ Unix `0o700` และตรวจสอบล้าง `SingletonLock` ที่ตายแล้วก่อนเปิดเสมอ
-3. **App-Specific URLs, Flags & User-Agent (`FR-2.2`, `FR-2.3`, `FR-2.4`):**
+3. **App-Specific URLs, Flags & User-Agent (`FR-2.2`, `FR-2.3`, `FR-2.4`, `FR-2.5`):**
    - **YouTube:** เปิด `https://www.youtube.com/tv` พร้อม Smart TV User-Agent
    - **Netflix:** เปิด `https://www.netflix.com` โดย **ไม่ปลอม UA** เพื่อรักษา Widevine DRM และเมื่อ `DSSI_NETFLIX_SPATIAL_NAV=true` ให้เปิด `--remote-debugging-port=0` (เฉพาะ Loopback `127.0.0.1` ผ่าน `DevToolsActivePort` ในโปรไฟล์ `0700` ห้ามเปิด `--remote-allow-origins`) เพื่อฉีด Spatial Navigation เฉพาะ `https://*.netflix.com/*` เท่านั้น
-4. **Graceful Kill & External Exit Detection (`FR-2.5`):** ส่ง `SIGTERM` ก่อน (fallback `SIGKILL` ทั้ง Process Group) พร้อม Background Watcher คอย `wait()` ตรวจจับการปิดจากภายนอก
+   - **DSSI Music (`music`):** เปิด `http://<LAN_IP>:<DSSI_MUSIC_PORT>/tv` (จาก `detect_local_ipv4()` ห้ามใช้ `127.0.0.1` เพื่อให้ QR Code บนจอทีวีสแกนจากมือถือได้จริง) หรือ `<DSSI_MUSIC_URL>/tv` (ต้องผ่านการ validate เฉพาะ `http://` / `https://` ป้องกัน scheme injection) โดย **ไม่ปลอม UA** และ **ไม่เปิด `--remote-debugging-port`**; ตรวจสุขภาพ `127.0.0.1:<PORT>/api/health` ก่อนและ auto-start `.venv/bin/uvicorn` เมื่อ `DSSI_MUSIC_AUTO_START=true` (พร้อม `sanitize_child_env`, `process_group(0)` และ `PR_SET_PDEATHSIG`) พร้อมสั่งพัก `mpv` / ปิด `uvicorn` ที่ spawn เองทันทีเมื่อออกจากแอปเพื่อกันเสียงตีกัน
+4. **Graceful Kill & External Exit Detection (`FR-2.6`):** ส่ง `SIGTERM` ก่อน (fallback `SIGKILL` ทั้ง Process Group) พร้อม Background Watcher คอย `wait()` ตรวจจับการปิดจากภายนอก (และพัก/ปิด DSSI Music หากปิดจากภายนอก)
 
 ### 3.3 Global Shortcuts & Keyboard Navigation
 1. **ห้ามดักปุ่ม `ESC` เป็น Global Shortcut เด็ดขาด (`FR-2.5`):** ลงทะเบียน Global Shortcut เฉพาะ `F12` และ `Alt+Home` เท่านั้น
@@ -140,13 +142,13 @@ dssi-smart-tv/
    - ตรวจสอบ `sink_id` ใน `audio::set_audio_sink` ด้วย Whitelist (Linux: `[A-Za-z0-9_.:-]`, ยาว ≤ 128, ห้ามขึ้นต้นด้วย `-`) ป้องกัน Flag/Argument Injection 100%
 
 ### 3.5 OS Integration & Clean Shutdown (`FR-3.1`, `FR-3.2`, `NFR-3`)
-- ดักจับทั้ง `quit_launcher`, `WindowEvent::Destroyed` และ `RunEvent::Exit` เพื่อปิด Chrome, `systemd-inhibit`/`caffeinate` และ `RemoteServer` อย่างสะอาด
+- ดักจับทั้ง `quit_launcher`, `WindowEvent::Destroyed` และ `RunEvent::Exit` เพื่อปิด Chrome, โปรเซส `dssi-music` (`uvicorn`/`mpv`) ที่ Launcher เป็นคน spawn, `systemd-inhibit`/`caffeinate` และ `RemoteServer` อย่างสะอาด
 
 ---
 
 ## 4. Tauri IPC & Event Contract Reference
 
-- `launch_app({ appId: "youtube" | "netflix" }) -> Result<(), String>`
+- `launch_app({ appId: "youtube" | "netflix" | "music" }) -> Result<(), String>`
 - `close_active_app() -> Result<(), String>`
 - `get_active_app() -> Option<String>`
 - `get_audio_status() -> Result<AudioStatus, String>`
@@ -158,7 +160,7 @@ dssi-smart-tv/
 - `regenerate_remote_token() -> Result<RemoteServerInfo, String>`
 - `quit_launcher() -> Result<(), String>`
 - **Events (`Backend -> Frontend`):**
-  - `app-state-changed`: `{ activeApp: "youtube" | "netflix" | null }`
+  - `app-state-changed`: `{ activeApp: "youtube" | "netflix" | "music" | null }`
   - `remote-clients-changed`: `{ connectedCount: usize }`
   - `remote-command`: `{ action: "up" | "down" | "left" | "right" | "select" | "back" | "home" | "play_pause" }`
   - `audio-state-changed`: `AudioStatus`

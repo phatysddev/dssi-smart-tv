@@ -1,5 +1,6 @@
 pub mod chrome;
 pub mod lock;
+pub mod music_service;
 pub mod netflix_nav;
 pub mod window;
 
@@ -13,6 +14,7 @@ use chrome::{
     resolve_chrome_profile_dir, sanitize_child_env,
 };
 use lock::cleanup_stale_chrome_locks;
+use music_service::MusicServiceManager;
 use netflix_nav::{
     remove_stale_devtools_port_file, start_netflix_cdp_session, NetflixNavSession,
 };
@@ -33,6 +35,7 @@ pub const APP_STATE_CHANGED_EVENT: &str = "app-state-changed";
 pub enum StreamingApp {
     Youtube,
     Netflix,
+    Music,
 }
 
 impl StreamingApp {
@@ -40,6 +43,7 @@ impl StreamingApp {
         match id {
             "youtube" => Ok(Self::Youtube),
             "netflix" => Ok(Self::Netflix),
+            "music" => Ok(Self::Music),
             _ => Err(AppError::InvalidInput(
                 "ไม่รู้จักแอปพลิเคชันที่ร้องขอ".to_string(),
             )),
@@ -50,13 +54,15 @@ impl StreamingApp {
         match self {
             Self::Youtube => "youtube",
             Self::Netflix => "netflix",
+            Self::Music => "music",
         }
     }
 
-    pub fn url(self) -> &'static str {
+    pub fn static_url(self) -> Option<&'static str> {
         match self {
-            Self::Youtube => "https://www.youtube.com/tv",
-            Self::Netflix => "https://www.netflix.com",
+            Self::Youtube => Some("https://www.youtube.com/tv"),
+            Self::Netflix => Some("https://www.netflix.com"),
+            Self::Music => None,
         }
     }
 }
@@ -87,7 +93,8 @@ struct LauncherSettings {
     netflix_spatial_nav: bool,
 }
 
-/// Manages the lifecycle of the single active `google-chrome-stable` kiosk process (FR-2.1..FR-2.5).
+/// Manages the lifecycle of the single active `google-chrome-stable` kiosk process (FR-2.1..FR-2.5)
+/// as well as the DSSI Music Jukebox backend service lifecycle.
 #[derive(Clone)]
 pub struct AppLauncher {
     /// Serializes high-level lifecycle operations (`launch_app`, `close_active_app`, `shutdown`)
@@ -95,6 +102,7 @@ pub struct AppLauncher {
     op_lock: Arc<Mutex<()>>,
     inner: Arc<Mutex<LauncherInner>>,
     settings: LauncherSettings,
+    music_service: MusicServiceManager,
 }
 
 impl AppLauncher {
@@ -110,13 +118,19 @@ impl AppLauncher {
                 chrome_profile_override: config.chrome_profile_dir.clone(),
                 netflix_spatial_nav: config.netflix_spatial_nav,
             },
+            music_service: MusicServiceManager::new(config),
         }
     }
 
-    /// Returns the currently active streaming app ID (`"youtube"` or `"netflix"`), if any.
+    /// Returns the currently active streaming app ID (`"youtube"`, `"netflix"`, or `"music"`), if any.
     pub fn active_app_id(&self) -> Option<String> {
         let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         guard.active.as_ref().map(|a| a.app.as_id().to_string())
+    }
+
+    /// Toggles DSSI Music `mpv` play/pause over local IPC when Music mode is active.
+    pub fn toggle_music_playback(&self) -> bool {
+        self.music_service.toggle_playback()
     }
 
     /// Launches the requested streaming app, guaranteeing only one app runs at a time.
@@ -133,13 +147,18 @@ impl AppLauncher {
             resolve_chrome_profile_dir(self.settings.chrome_profile_override.as_deref())?;
         ensure_secure_profile_dir(&profile_dir)?;
 
+        let target_url = match app.static_url() {
+            Some(url) => url.to_string(),
+            None => self.music_service.ensure_ready_and_resolve_url()?,
+        };
+
         // Clean up any stale SingletonLock and stale DevToolsActivePort from a previous run.
         cleanup_stale_chrome_locks(&profile_dir);
         remove_stale_devtools_port_file(&profile_dir);
 
         let enable_netflix_nav =
             app == StreamingApp::Netflix && self.settings.netflix_spatial_nav;
-        let args = build_chrome_args(app, &profile_dir, enable_netflix_nav);
+        let args = build_chrome_args(app, &target_url, &profile_dir, enable_netflix_nav);
         let mut cmd = Command::new(&chrome_bin);
         sanitize_child_env(&mut cmd);
         cmd.args(&args)
@@ -168,10 +187,18 @@ impl AppLauncher {
             }
         }
 
-        let mut child = cmd.spawn().map_err(|err| {
-            eprintln!("[launcher] Failed to spawn Chrome: {err}");
-            AppError::Process("ไม่สามารถเปิด Google Chrome ได้ กรุณาตรวจสอบการติดตั้ง".to_string())
-        })?;
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(err) => {
+                eprintln!("[launcher] Failed to spawn Chrome: {err}");
+                if app == StreamingApp::Music {
+                    self.music_service.on_app_closed();
+                }
+                return Err(AppError::Process(
+                    "ไม่สามารถเปิด Google Chrome ได้ กรุณาตรวจสอบการติดตั้ง".to_string(),
+                ));
+            }
+        };
 
         let pid = child.id();
         let netflix_nav_session = if enable_netflix_nav {
@@ -205,27 +232,32 @@ impl AppLauncher {
         // Background watcher: waits on the child process to prevent zombies and detect external exits (e.g., Alt+F4).
         let inner = Arc::clone(&self.inner);
         let handle = app_handle.clone();
+        let music_service = self.music_service.clone();
         thread::spawn(move || {
             let _ = child.wait();
 
-            let should_notify_exit = {
+            let (should_notify_exit, exited_app) = {
                 let mut guard = inner.lock().unwrap_or_else(|p| p.into_inner());
                 if let Some(active) = guard.active.as_ref() {
                     if active.generation == generation {
                         let notify = !active.suppress_exit_event;
+                        let app_kind = active.app;
                         if let Some(old) = guard.active.take() {
                             drop(old.netflix_nav_session);
                         }
-                        notify
+                        (notify, Some(app_kind))
                     } else {
-                        false
+                        (false, None)
                     }
                 } else {
-                    false
+                    (false, None)
                 }
             };
 
             if should_notify_exit {
+                if exited_app == Some(StreamingApp::Music) {
+                    music_service.on_app_closed();
+                }
                 let _ = handle.emit(
                     APP_STATE_CHANGED_EVENT,
                     AppStateChangedPayload { active_app: None },
@@ -274,13 +306,15 @@ impl AppLauncher {
         Ok(())
     }
 
-    /// Terminates any running Chrome process during application shutdown (NFR-3).
+    /// Terminates any running Chrome and launcher-spawned DSSI Music processes during shutdown (NFR-3).
     pub fn shutdown(&self) {
         let _op_guard = self.op_lock.lock().unwrap_or_else(|p| p.into_inner());
         self.terminate_active_process(true);
+        self.music_service.shutdown();
     }
 
     /// Sends SIGTERM (with fallback SIGKILL) to the active Chrome process and waits for it to be reaped.
+    /// When the closed app is DSSI Music, also pauses `mpv` and stops any managed backend to prevent audio clashes.
     /// Returns `true` if there was an active process that was terminated.
     fn terminate_active_process(&self, suppress_event: bool) -> bool {
         let target = {
@@ -292,15 +326,20 @@ impl AppLauncher {
                 if let Some(session) = active.netflix_nav_session.take() {
                     session.stop();
                 }
-                Some((active.pid, active.generation))
+                Some((active.pid, active.generation, active.app))
             } else {
                 None
             }
         };
 
-        let Some((pid, generation)) = target else {
+        let Some((pid, generation, app_kind)) = target else {
             return false;
         };
+
+        // Immediately prevent audio clash if leaving DSSI Music.
+        if app_kind == StreamingApp::Music {
+            self.music_service.on_app_closed();
+        }
 
         // FR-2.5: Send SIGTERM to the main Chrome process first so it flushes cookies/session cleanly.
         unsafe {
@@ -381,6 +420,12 @@ mod tests {
             StreamingApp::from_id("netflix").unwrap(),
             StreamingApp::Netflix
         );
+        assert_eq!(
+            StreamingApp::from_id("music").unwrap(),
+            StreamingApp::Music
+        );
+        assert_eq!(StreamingApp::Music.as_id(), "music");
+        assert_eq!(StreamingApp::Music.static_url(), None);
         assert!(StreamingApp::from_id("hulu").is_err());
     }
 
