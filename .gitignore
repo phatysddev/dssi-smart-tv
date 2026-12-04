@@ -1,6 +1,22 @@
+# Dependencies & build outputs
 node_modules/
 dist/
 src-tauri/target/
 src-tauri/gen/schemas/
+
+# Environment & secrets hygiene
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.cer
+
+# Runtime browser profile data
+chrome-profile/
+
+# OS & logs
 .DS_Store
 *.log

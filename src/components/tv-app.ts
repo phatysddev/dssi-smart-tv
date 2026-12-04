@@ -1,6 +1,9 @@
 import { LitElement, css, html } from "lit";
 import { customElement, state } from "lit/decorators.js";
 import type { UnlistenFn } from "@tauri-apps/api/event";
+import { env } from "../config/env.ts";
+import { CursorIdleController } from "../controllers/cursor-idle-controller.ts";
+import { SpatialNavController } from "../controllers/spatial-nav-controller.ts";
 import {
   closeActiveApp,
   getActiveApp,
@@ -17,13 +20,9 @@ import {
   setAudioSink,
   setMute,
   setVolume,
-  setWindowCursorVisible,
-  type AppId,
-  type AudioStatus,
-  type RemoteAction,
-  type RemoteServerInfo,
-} from "../ipc.ts";
+} from "../services/ipc.ts";
 import { shadowResetStyles } from "../styles/shared.ts";
+import type { AppId, AudioStatus, FocusTarget, RemoteServerInfo } from "../types/index.ts";
 
 import "./status-bar.ts";
 import "./app-card.ts";
@@ -31,9 +30,6 @@ import "./remote-sheet.ts";
 import "./audio-sheet.ts";
 import "./exit-dialog.ts";
 import "./toast-banner.ts";
-
-type OverlayMode = null | "remote" | "audio" | "exit";
-type NavKey = "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" | "Enter" | "Escape" | "Home";
 
 const DEFAULT_AUDIO: AudioStatus = {
   volume: 70,
@@ -43,32 +39,11 @@ const DEFAULT_AUDIO: AudioStatus = {
 
 @customElement("tv-app")
 export class TvApp extends LitElement {
-  // 2D Spatial Navigation:
-  // Row 0 = [0: Remote, 1: Audio, 2: Exit]
-  // Row 1 = [0: YouTube, 1: Netflix]
-  @state()
-  private row: 0 | 1 = 1;
-
-  @state()
-  private col: 0 | 1 | 2 = 0;
-
   @state()
   private launchingApp: AppId | null = null;
 
   @state()
   private activeApp: AppId | null = null;
-
-  @state()
-  private overlay: OverlayMode = null;
-
-  @state()
-  private remoteIdx: 0 | 1 = 1;
-
-  @state()
-  private audioIdx = 0;
-
-  @state()
-  private exitIdx: 0 | 1 = 0;
 
   @state()
   private audio: AudioStatus = DEFAULT_AUDIO;
@@ -85,13 +60,30 @@ export class TvApp extends LitElement {
   @state()
   private toastVisible = false;
 
-  private cursorTimer: number | null = null;
   private toastTimer: number | null = null;
   private unlistenAppState: UnlistenFn | null = null;
   private unlistenRemoteClients: UnlistenFn | null = null;
   private unlistenRemoteCommand: UnlistenFn | null = null;
   private unlistenAudioState: UnlistenFn | null = null;
-  private isCursorCurrentlyHidden = false;
+
+  private readonly cursorController = new CursorIdleController(this, {
+    idleMs: env.cursorIdleMs,
+    shouldHide: () => !this.activeApp,
+  });
+
+  private readonly nav = new SpatialNavController(this, {
+    isBusy: () => this.isBusy,
+    getAudio: () => this.audio,
+    onLaunch: (appId) => void this.handleLaunch(appId),
+    onForceCloseActiveApp: () => void this.handleForceCloseActiveApp(),
+    onRemoteOpened: () => void this.refreshRemoteInfo(),
+    onAudioOpened: () => void this.refreshAudio(),
+    onRegenerateRemoteToken: () => void this.handleRegenerateRemoteToken(),
+    onVolumeChange: (next) => void this.applyVolume(next),
+    onMuteToggle: () => void this.toggleMute(),
+    onSinkSelect: (sinkId) => void this.applySink(sinkId),
+    onConfirmExit: () => void this.confirmExit(),
+  });
 
   static styles = [
     shadowResetStyles,
@@ -208,258 +200,25 @@ export class TvApp extends LitElement {
     `,
   ];
 
-  private dispatchNavigation(key: NavKey): void {
-    if (key === "Home") {
-      if (this.isBusy) {
-        void this.handleForceCloseActiveApp();
-      } else if (this.overlay !== null) {
-        this.closeOverlays();
-      } else {
-        this.row = 1;
-        this.col = 0;
-        this.updateAmbientLight();
-      }
-      return;
-    }
-
-    // Remote QR Modal overlay
-    if (this.overlay === "remote") {
-      if (key === "Escape") {
-        this.closeOverlays();
-      } else if (key === "ArrowLeft" || key === "ArrowRight") {
-        this.remoteIdx = this.remoteIdx === 0 ? 1 : 0;
-      } else if (key === "Enter") {
-        if (this.remoteIdx === 0) {
-          void this.handleRegenerateRemoteToken();
-        } else {
-          this.closeOverlays();
-        }
-      }
-      return;
-    }
-
-    // Audio Sheet overlay
-    if (this.overlay === "audio") {
-      const max = this.audio.sinks.length;
-      if (key === "Escape") {
-        this.closeOverlays();
-      } else if (key === "ArrowDown") {
-        this.audioIdx = Math.min(max, this.audioIdx + 1);
-      } else if (key === "ArrowUp") {
-        this.audioIdx = Math.max(0, this.audioIdx - 1);
-      } else if (key === "ArrowLeft" && this.audioIdx === 0) {
-        void this.applyVolume(this.audio.volume - 5);
-      } else if (key === "ArrowRight" && this.audioIdx === 0) {
-        void this.applyVolume(this.audio.volume + 5);
-      } else if (key === "Enter") {
-        if (this.audioIdx === 0) {
-          void this.toggleMute();
-        } else {
-          const sink = this.audio.sinks[this.audioIdx - 1];
-          if (sink) {
-            void this.applySink(sink.id);
-          }
-        }
-      }
-      return;
-    }
-
-    // Exit Dialog overlay
-    if (this.overlay === "exit") {
-      if (key === "Escape") {
-        this.closeOverlays();
-      } else if (key === "ArrowLeft" || key === "ArrowRight") {
-        this.exitIdx = this.exitIdx === 0 ? 1 : 0;
-      } else if (key === "Enter") {
-        if (this.exitIdx === 0) {
-          this.closeOverlays();
-        } else {
-          void this.confirmExit();
-        }
-      }
-      return;
-    }
-
-    // Home Launcher (locked while launching or active)
-    if (this.isBusy) return;
-
-    const rowLen = this.row === 0 ? 3 : 2;
-    if (key === "ArrowRight") {
-      this.col = ((this.col + 1) % rowLen) as 0 | 1 | 2;
-      this.updateAmbientLight();
-    } else if (key === "ArrowLeft") {
-      this.col = ((this.col - 1 + rowLen) % rowLen) as 0 | 1 | 2;
-      this.updateAmbientLight();
-    } else if (key === "ArrowUp") {
-      if (this.row === 1) {
-        this.row = 0;
-        this.col = this.col === 0 ? 0 : 1;
-        this.updateAmbientLight();
-      }
-    } else if (key === "ArrowDown") {
-      if (this.row === 0) {
-        this.row = 1;
-        this.col = (this.col >= 2 ? 1 : this.col) as 0 | 1;
-        this.updateAmbientLight();
-      }
-    } else if (key === "Enter") {
-      this.activateFocused();
-    }
-  }
-
-  private handleRemoteAction(action: RemoteAction): void {
-    // If QR modal is open and the user starts controlling from the phone, close QR modal automatically
-    // so they can immediately navigate the Home Launcher.
-    if (this.overlay === "remote") {
-      this.closeOverlays();
-      if (action === "back" || action === "home") {
-        return;
-      }
-    }
-
-    const map: Partial<Record<RemoteAction, NavKey>> = {
-      up: "ArrowUp",
-      down: "ArrowDown",
-      left: "ArrowLeft",
-      right: "ArrowRight",
-      select: "Enter",
-      back: "Escape",
-      home: "Home",
-    };
-
-    const navKey = map[action];
-    if (navKey) {
-      this.dispatchNavigation(navKey);
-    }
-  }
-
-  private readonly handleKeyDown = (e: KeyboardEvent): void => {
-    // Prevent Tab from moving native DOM focus independently of 10-foot spatial focus
-    if (e.key === "Tab") {
-      e.preventDefault();
-      return;
-    }
-
-    const lowerKey = e.key.toLowerCase();
-
-    // Ignore key auto-repeat on action/trigger keys to avoid accidental double toggles
-    if (
-      e.repeat &&
-      (e.key === "Enter" ||
-        e.key === " " ||
-        e.key === "Escape" ||
-        e.key === "F12" ||
-        lowerKey === "q" ||
-        lowerKey === "r" ||
-        lowerKey === "m")
-    ) {
-      e.preventDefault();
-      return;
-    }
-
-    // Local fallback for F12 / Alt+Home if launcher window itself has focus while an app is active
-    if (e.key === "F12" || (e.altKey && e.key === "Home")) {
-      e.preventDefault();
-      this.dispatchNavigation("Home");
-      return;
-    }
-
-    if (this.overlay === "audio" && !e.ctrlKey && !e.altKey && !e.metaKey && lowerKey === "m") {
-      e.preventDefault();
-      void this.toggleMute();
-      return;
-    }
-
-    // Local Home Shortcuts: Q / Ctrl+Q (Exit) and R (Remote QR) — NEVER global shortcuts
-    if (!this.isBusy && this.overlay === null) {
-      if (
-        (e.ctrlKey && lowerKey === "q") ||
-        (!e.ctrlKey && !e.altKey && !e.metaKey && lowerKey === "q")
-      ) {
-        e.preventDefault();
-        this.openExit();
-        return;
-      }
-      if (!e.ctrlKey && !e.altKey && !e.metaKey && lowerKey === "r") {
-        e.preventDefault();
-        this.openRemote();
-        return;
-      }
-    }
-
-    if (
-      e.key === "ArrowUp" ||
-      e.key === "ArrowDown" ||
-      e.key === "ArrowLeft" ||
-      e.key === "ArrowRight" ||
-      e.key === "Enter" ||
-      e.key === " " ||
-      e.key === "Escape"
-    ) {
-      e.preventDefault();
-      this.dispatchNavigation(e.key === " " ? "Enter" : (e.key as NavKey));
-    }
-  };
-
-  private setCursorHiddenState(hidden: boolean): void {
-    if (this.isCursorCurrentlyHidden === hidden) return;
-    this.isCursorCurrentlyHidden = hidden;
-    document.body.classList.toggle("cursor-hidden", hidden);
-    void setWindowCursorVisible(!hidden);
-  }
-
-  private readonly wakeCursor = (): void => {
-    this.setCursorHiddenState(false);
-    if (this.cursorTimer !== null) {
-      window.clearTimeout(this.cursorTimer);
-    }
-    this.cursorTimer = window.setTimeout(() => {
-      if (!this.activeApp) {
-        this.setCursorHiddenState(true);
-      }
-    }, 3000);
-  };
-
   connectedCallback(): void {
     super.connectedCallback();
-    window.addEventListener("keydown", this.handleKeyDown);
-    window.addEventListener("mousemove", this.wakeCursor, { passive: true });
-    window.addEventListener("mousedown", this.wakeCursor, { passive: true });
-    this.wakeCursor();
-    this.updateAmbientLight();
     void this.initBackend();
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    window.removeEventListener("keydown", this.handleKeyDown);
-    window.removeEventListener("mousemove", this.wakeCursor);
-    window.removeEventListener("mousedown", this.wakeCursor);
-    this.setCursorHiddenState(false);
-    if (this.cursorTimer !== null) {
-      window.clearTimeout(this.cursorTimer);
-      this.cursorTimer = null;
-    }
     if (this.toastTimer !== null) {
       window.clearTimeout(this.toastTimer);
       this.toastTimer = null;
     }
-    if (this.unlistenAppState) {
-      this.unlistenAppState();
-      this.unlistenAppState = null;
-    }
-    if (this.unlistenRemoteClients) {
-      this.unlistenRemoteClients();
-      this.unlistenRemoteClients = null;
-    }
-    if (this.unlistenRemoteCommand) {
-      this.unlistenRemoteCommand();
-      this.unlistenRemoteCommand = null;
-    }
-    if (this.unlistenAudioState) {
-      this.unlistenAudioState();
-      this.unlistenAudioState = null;
-    }
+    this.unlistenAppState?.();
+    this.unlistenAppState = null;
+    this.unlistenRemoteClients?.();
+    this.unlistenRemoteClients = null;
+    this.unlistenRemoteCommand?.();
+    this.unlistenRemoteCommand = null;
+    this.unlistenAudioState?.();
+    this.unlistenAudioState = null;
   }
 
   private get isBusy(): boolean {
@@ -471,11 +230,11 @@ export class TvApp extends LitElement {
       this.activeApp = activeApp;
       this.launchingApp = null;
       if (activeApp) {
-        this.overlay = null;
-        this.setCursorHiddenState(false);
+        this.nav.closeOverlays();
+        this.cursorController.show();
       } else {
-        this.updateAmbientLight();
-        this.wakeCursor();
+        this.nav.updateAmbientLight();
+        this.cursorController.wake();
       }
     });
 
@@ -491,7 +250,7 @@ export class TvApp extends LitElement {
     });
 
     this.unlistenRemoteCommand = await onRemoteCommand(({ action }) => {
-      this.handleRemoteAction(action);
+      this.nav.handleRemoteAction(action);
     });
 
     this.unlistenAudioState = await onAudioStateChanged((status) => {
@@ -500,9 +259,7 @@ export class TvApp extends LitElement {
         muted: status.muted,
         sinks: status.sinks.length > 0 ? status.sinks : this.audio.sinks,
       };
-      if (this.audioIdx > this.audio.sinks.length) {
-        this.audioIdx = this.audio.sinks.length;
-      }
+      this.nav.clampAudioIdx(this.audio.sinks.length);
     });
 
     if (isTauriRuntime()) {
@@ -525,9 +282,7 @@ export class TvApp extends LitElement {
     try {
       const next = await getAudioStatus();
       this.audio = next;
-      if (this.audioIdx > next.sinks.length) {
-        this.audioIdx = next.sinks.length;
-      }
+      this.nav.clampAudioIdx(next.sinks.length);
     } catch (err) {
       this.showToast(`ไม่สามารถอ่านสถานะเสียงได้: ${String(err)}`);
     }
@@ -540,7 +295,7 @@ export class TvApp extends LitElement {
       this.remoteInfo = info;
       this.remoteConnectedCount = info.connectedCount;
     } catch (err) {
-      if (this.overlay === "remote") {
+      if (this.nav.overlay === "remote") {
         this.showToast(`ไม่สามารถโหลดข้อมูลรีโมทได้: ${String(err)}`);
       }
     }
@@ -561,19 +316,6 @@ export class TvApp extends LitElement {
     }
   }
 
-  private updateAmbientLight(): void {
-    if (this.row === 1 && this.col === 0) {
-      document.documentElement.style.setProperty("--ambient-rgb", "255, 0, 51");
-      document.documentElement.style.setProperty("--ambient-alpha", "0.13");
-    } else if (this.row === 1 && this.col === 1) {
-      document.documentElement.style.setProperty("--ambient-rgb", "229, 9, 20");
-      document.documentElement.style.setProperty("--ambient-alpha", "0.14");
-    } else {
-      document.documentElement.style.setProperty("--ambient-rgb", "255, 255, 255");
-      document.documentElement.style.setProperty("--ambient-alpha", "0.05");
-    }
-  }
-
   private showToast(msg: string): void {
     this.toastMessage = msg;
     this.toastVisible = true;
@@ -583,45 +325,6 @@ export class TvApp extends LitElement {
     this.toastTimer = window.setTimeout(() => {
       this.toastVisible = false;
     }, 3200);
-  }
-
-  private activateFocused(): void {
-    if (this.row === 0 && this.col === 0) {
-      this.openRemote();
-    } else if (this.row === 0 && this.col === 1) {
-      this.openAudio();
-    } else if (this.row === 0 && this.col === 2) {
-      this.openExit();
-    } else if (this.row === 1 && this.col === 0) {
-      void this.handleLaunch("youtube");
-    } else {
-      void this.handleLaunch("netflix");
-    }
-  }
-
-  private openRemote(): void {
-    if (this.isBusy) return;
-    this.overlay = "remote";
-    this.remoteIdx = 1;
-    void this.refreshRemoteInfo();
-  }
-
-  private openAudio(): void {
-    if (this.isBusy) return;
-    this.overlay = "audio";
-    this.audioIdx = 0;
-    void this.refreshAudio();
-  }
-
-  private openExit(): void {
-    if (this.isBusy) return;
-    this.overlay = "exit";
-    this.exitIdx = 0;
-  }
-
-  private closeOverlays(): void {
-    this.overlay = null;
-    this.updateAmbientLight();
   }
 
   private async applyVolume(next: number): Promise<void> {
@@ -662,12 +365,10 @@ export class TvApp extends LitElement {
 
   private async handleLaunch(appId: AppId): Promise<void> {
     if (this.isBusy) return;
-    this.closeOverlays();
-    this.row = 1;
-    this.col = appId === "youtube" ? 0 : 1;
-    this.updateAmbientLight();
+    this.nav.closeOverlays();
+    this.nav.focusAppCard(appId);
     this.launchingApp = appId;
-    this.setCursorHiddenState(false);
+    this.cursorController.show();
 
     if (!isTauriRuntime()) {
       this.showToast("โหมดพรีวิวเบราว์เซอร์ (กรุณารันผ่าน Tauri เพื่อเปิดแอปจริง)");
@@ -682,7 +383,7 @@ export class TvApp extends LitElement {
     } catch (err) {
       this.launchingApp = null;
       this.activeApp = null;
-      this.wakeCursor();
+      this.cursorController.wake();
       this.showToast(String(err));
     }
   }
@@ -700,13 +401,13 @@ export class TvApp extends LitElement {
     } finally {
       this.launchingApp = null;
       this.activeApp = null;
-      this.wakeCursor();
+      this.cursorController.wake();
     }
   }
 
   private async confirmExit(): Promise<void> {
-    this.closeOverlays();
-    this.setCursorHiddenState(false);
+    this.nav.closeOverlays();
+    this.cursorController.show();
     if (!isTauriRuntime()) {
       this.showToast("คำสั่ง quit_launcher ทำงานเฉพาะในแอป Tauri");
       return;
@@ -718,11 +419,8 @@ export class TvApp extends LitElement {
     }
   }
 
-  private handleFocusTarget(e: CustomEvent<{ row: 0 | 1; col: 0 | 1 | 2 }>): void {
-    if (this.overlay || this.isBusy) return;
-    this.row = e.detail.row;
-    this.col = e.detail.col;
-    this.updateAmbientLight();
+  private handleFocusTarget(e: CustomEvent<FocusTarget>): void {
+    this.nav.setFocusTarget(e.detail.row, e.detail.col);
   }
 
   render() {
@@ -737,31 +435,32 @@ export class TvApp extends LitElement {
       <div
         class="shell"
         @focus-target=${this.handleFocusTarget}
-        @open-remote=${() => this.openRemote()}
-        @open-audio=${() => this.openAudio()}
-        @open-exit=${() => this.openExit()}
+        @open-remote=${() => this.nav.openRemote()}
+        @open-audio=${() => this.nav.openAudio()}
+        @open-exit=${() => this.nav.openExit()}
         @launch-request=${(e: CustomEvent<{ appId: AppId }>) => void this.handleLaunch(e.detail.appId)}
       >
         <status-bar
+          .appTitle=${env.appTitle}
           .audio=${this.audio}
-          .remoteFocused=${this.row === 0 && this.col === 0}
+          .remoteFocused=${this.nav.row === 0 && this.nav.col === 0}
           .remoteConnectedCount=${this.remoteConnectedCount}
-          .audioFocused=${this.row === 0 && this.col === 1}
-          .exitFocused=${this.row === 0 && this.col === 2}
+          .audioFocused=${this.nav.row === 0 && this.nav.col === 1}
+          .exitFocused=${this.nav.row === 0 && this.nav.col === 2}
         ></status-bar>
 
         <main class="stage">
           <div class="app-row">
             <app-card
               appId="youtube"
-              .focused=${this.row === 1 && this.col === 0}
+              .focused=${this.nav.row === 1 && this.nav.col === 0}
               .launching=${ytLaunching}
               .locked=${ytLocked}
             ></app-card>
 
             <app-card
               appId="netflix"
-              .focused=${this.row === 1 && this.col === 1}
+              .focused=${this.nav.row === 1 && this.nav.col === 1}
               .launching=${nfLaunching}
               .locked=${nfLocked}
             ></app-card>
@@ -781,39 +480,36 @@ export class TvApp extends LitElement {
         </footer>
       </div>
 
-      <div class="scrim ${this.overlay !== null ? "is-open" : ""}" @click=${() => this.closeOverlays()}></div>
+      <div
+        class="scrim ${this.nav.overlay !== null ? "is-open" : ""}"
+        @click=${() => this.nav.closeOverlays()}
+      ></div>
 
       <remote-sheet
-        .open=${this.overlay === "remote"}
+        .open=${this.nav.overlay === "remote"}
         .info=${this.remoteInfo}
         .connectedCount=${this.remoteConnectedCount}
-        .focusIdx=${this.remoteIdx}
-        @remote-focus-change=${(e: CustomEvent<{ idx: 0 | 1 }>) => {
-          this.remoteIdx = e.detail.idx;
-        }}
+        .focusIdx=${this.nav.remoteIdx}
+        @remote-focus-change=${(e: CustomEvent<{ idx: 0 | 1 }>) => this.nav.setRemoteIdx(e.detail.idx)}
         @remote-regenerate=${() => void this.handleRegenerateRemoteToken()}
-        @remote-close=${() => this.closeOverlays()}
+        @remote-close=${() => this.nav.closeOverlays()}
       ></remote-sheet>
 
       <audio-sheet
-        .open=${this.overlay === "audio"}
+        .open=${this.nav.overlay === "audio"}
         .audio=${this.audio}
-        .focusIdx=${this.audioIdx}
-        @audio-focus-change=${(e: CustomEvent<{ idx: number }>) => {
-          this.audioIdx = e.detail.idx;
-        }}
+        .focusIdx=${this.nav.audioIdx}
+        @audio-focus-change=${(e: CustomEvent<{ idx: number }>) => this.nav.setAudioIdx(e.detail.idx)}
         @volume-change=${(e: CustomEvent<{ volume: number }>) => void this.applyVolume(e.detail.volume)}
         @mute-toggle=${() => void this.toggleMute()}
         @sink-select=${(e: CustomEvent<{ sinkId: string }>) => void this.applySink(e.detail.sinkId)}
       ></audio-sheet>
 
       <exit-dialog
-        .open=${this.overlay === "exit"}
-        .focusIdx=${this.exitIdx}
-        @exit-focus-change=${(e: CustomEvent<{ idx: 0 | 1 }>) => {
-          this.exitIdx = e.detail.idx;
-        }}
-        @exit-cancel=${() => this.closeOverlays()}
+        .open=${this.nav.overlay === "exit"}
+        .focusIdx=${this.nav.exitIdx}
+        @exit-focus-change=${(e: CustomEvent<{ idx: 0 | 1 }>) => this.nav.setExitIdx(e.detail.idx)}
+        @exit-cancel=${() => this.nav.closeOverlays()}
         @exit-confirm=${() => void this.confirmExit()}
       ></exit-dialog>
 

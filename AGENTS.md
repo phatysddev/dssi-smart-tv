@@ -1,6 +1,6 @@
 # AGENTS.md — AI Agent Development Guide
 
-เอกสารนี้กำหนดบริบท สถาปัตยกรรม และกฎเหล็กสำหรับการพัฒนาโปรเจกต์ **DSSI Smart TV Launcher** เพื่อให้ AI Coding Agents ทำงานได้สอดคล้องกับความต้องการของระบบโดยไม่เกิดบั๊กด้าน Process Lifecycle, Window Focus, Mobile Remote Routing หรือ UX บนโหมดทีวี
+เอกสารนี้กำหนดบริบท สถาปัตยกรรม และกฎเหล็กสำหรับการพัฒนาโปรเจกต์ **DSSI Smart TV Launcher** เพื่อให้ AI Coding Agents ทำงานได้สอดคล้องกับความต้องการของระบบโดยไม่เกิดบั๊กด้าน Process Lifecycle, Window Focus, Mobile Remote Routing, Security หรือ UX บนโหมดทีวี
 
 ก่อนเริ่มเขียนโค้ดหรือแก้ไขฟีเจอร์ใดๆ **ให้อ่านเอกสารต้นฉบับที่ [`docs/REQUIREMENT.md`](docs/REQUIREMENT.md) และต้นแบบ UI ใน [`docs/prototype/`](docs/prototype/) เสมอ**
 
@@ -9,96 +9,135 @@
 ## 1. Project Summary & Stack
 
 - **เป้าหมาย:** แอปพลิเคชัน Smart TV Launcher (Big Picture Mode / 10-foot UI) บน Ubuntu Linux (พร้อมรองรับ macOS Apple Silicon) สำหรับเปิดใช้งาน YouTube TV และ Netflix แบบเต็มจอเสมือนสมาร์ททีวี พร้อมระบบ **สแกน QR Code ใช้สมาร์ทโฟนเป็นรีโมท (Mobile Web Remote)** ผ่านวง Wi-Fi / LAN เดียวกัน
-- **Frontend:** **Lit** (`LitElement` Web Components) + **TypeScript** + **Vite** (และหน้าเว็บ Mobile Remote แบบ Self-contained HTML/CSS/JS เสิร์ฟจาก Rust)
-- **Backend:** **Tauri v2** + **Rust** (รวม Embedded Local HTTP + WebSocket Server สำหรับรีโมทมือถือ)
-- **Target OS:** Ubuntu Linux เป็นหลัก (ใช้ `google-chrome-stable`, PipeWire `wpctl` / fallback `pactl`, `systemd-inhibit`, และ `xdotool`/`libxdo` สำหรับส่งปุ่มเข้า Chrome) และรองรับ macOS Apple Silicon (`aarch64-apple-darwin`)
+- **Frontend:** **Lit** (`LitElement` + Reactive Controllers) + **TypeScript** + **Vite** (และหน้าเว็บ Mobile Remote แบบ Self-contained HTML/CSS/JS เสิร์ฟจาก Rust)
+- **Backend:** **Tauri v2** + **Rust** (รวม Embedded Local HTTP + WebSocket Server ผ่าน `axum` + `tokio`)
+- **Target OS:** Ubuntu Linux เป็นหลัก (`google-chrome-stable`, PipeWire `wpctl` / fallback `pactl`, `systemd-inhibit`, `libxdo`/`xdotool`) และรองรับ macOS Apple Silicon (`aarch64-apple-darwin` ด้วย `osascript`, `caffeinate`, `SwitchAudioSource`)
 
 ---
 
-## 2. Target Directory Architecture
+## 2. Modular Clean Architecture
 
-เมื่อทำการ Scaffold หรือขยายโปรเจกต์ ให้ยึดโครงสร้างดังนี้:
+ให้ยึดโครงสร้างโมดูลตามหน้าที่ (Single Responsibility) ดังนี้:
 
 ```text
 dssi-smart-tv/
+├── .env.example                    # แม่แบบตัวแปรคอนฟิก Backend (DSSI_*) และ Frontend (VITE_*)
+├── .gitignore                      # ป้องกันการ commit .env, คีย์/ใบรับรอง และ chrome-profile/
 ├── docs/
-│   ├── REQUIREMENT.md          # Source of Truth ของ SRS, IPC & WebSocket Contract
+│   ├── REQUIREMENT.md              # Source of Truth ของ SRS, IPC & WebSocket Contract
 │   └── prototype/
-│       ├── index.html          # ต้นแบบ UI หน้าจอ TV Launcher + แผ่น QR Code จับคู่รีโมท
-│       └── remote.html         # ต้นแบบ UI หน้าเว็บรีโมทบนสมาร์ทโฟน (Mobile Web Remote)
-├── index.html                  # Entry HTML ของ Tauri WebView
-├── package.json                # Vite + Lit + @tauri-apps/api scripts & deps
-├── tsconfig.json               # TypeScript config (เปิด experimentalDecorators สำหรับ Lit)
-├── vite.config.ts              # Vite config สำหรับ Tauri v2
+│       ├── index.html              # ต้นแบบ UI หน้าจอ TV Launcher + แผ่น QR Code จับคู่รีโมท
+│       └── remote.html             # ต้นแบบ UI หน้าเว็บรีโมทบนสมาร์ทโฟน (Mobile Web Remote)
+├── index.html                      # Entry HTML ของ Tauri WebView
+├── package.json                    # Vite + Lit + @tauri-apps/api scripts & deps
+├── tsconfig.json                   # TypeScript config (เปิด experimentalDecorators สำหรับ Lit)
+├── vite.config.ts                  # Vite config สำหรับ Tauri v2
 ├── src/
-│   ├── main.ts                 # Entry point โหลด root Lit component
-│   ├── ipc.ts                  # Typed wrapper สำหรับ Tauri invoke() และ listen()
-│   ├── styles/                 # Global styles & Shared Shadow DOM reset
+│   ├── main.ts                     # Entry point โหลด global CSS และ root Lit component
+│   ├── vite-env.d.ts               # Type definitions สำหรับ import.meta.env.VITE_*
+│   ├── config/
+│   │   └── env.ts                  # Typed reader สำหรับ VITE_* พร้อมค่า default ที่ปลอดภัย
+│   ├── types/
+│   │   └── index.ts                # รวม Interfaces และ Strict Union Types ทั้งหมด
+│   ├── services/
+│   │   └── ipc.ts                  # Typed wrapper สำหรับ Tauri invoke() และ listen()
+│   ├── controllers/
+│   │   ├── cursor-idle-controller.ts   # Lit Reactive Controller ซ่อนเคอร์เซอร์อัตโนมัติ
+│   │   └── spatial-nav-controller.ts   # Lit Reactive Controller จัดการ 2D Focus Grid & Shortcuts
+│   ├── styles/
+│   │   ├── tokens.css              # Design tokens (:root CSS custom properties)
+│   │   ├── global.css              # Global reset, viewport layout และ cursor auto-hide
+│   │   └── shared.ts               # Shared Shadow DOM reset (`shadowResetStyles`)
 │   └── components/
-│       ├── tv-app.ts           # Root shell จัดการ 2D spatial nav, idle cursor, IPC & remote events
-│       ├── status-bar.ts       # ปุ่ม Remote QR, สถานะเสียง/Audio Sink, ปุ่ม Exit, นาฬิกา
-│       ├── app-card.ts         # การ์ดแอปขนาดใหญ่ (YouTube, Netflix) พร้อม Focus/Loading states
-│       ├── remote-sheet.ts     # แผ่นแสดง QR Code, URL/Token, สถานะมือถือที่เชื่อมต่อ และปุ่มรีเซ็ต
-│       ├── audio-sheet.ts      # แผ่นปรับเสียง Mute และสลับช่องสัญญาณออก (HDMI / Speakers)
-│       ├── exit-dialog.ts      # กล่องยืนยันออกจากโหมดทีวี
-│       └── toast-banner.ts     # แถบแจ้งเตือนสถานะ/ข้อผิดพลาด
+│       ├── tv-app.ts               # Root shell เชื่อม Controllers, IPC และ render overlays
+│       ├── status-bar.ts           # ปุ่ม Remote QR, สถานะเสียง/Audio Sink, ปุ่ม Exit, นาฬิกา
+│       ├── app-card.ts             # การ์ดแอปขนาดใหญ่ (YouTube, Netflix) พร้อม Focus/Loading states
+│       ├── remote-sheet.ts         # แผ่นแสดง QR Code (sandboxed <img data:image/svg+xml>)
+│       ├── audio-sheet.ts          # แผ่นปรับเสียง Mute และสลับช่องสัญญาณออก
+│       ├── exit-dialog.ts          # กล่องยืนยันออกจากโหมดทีวี
+│       └── toast-banner.ts         # แถบแจ้งเตือนสถานะ/ข้อผิดพลาด
 └── src-tauri/
-    ├── Cargo.toml              # Rust dependencies (tauri v2, global-shortcut, tokio/axum หรือ tiny_http/tungstenite, qrcode ฯลฯ)
-    ├── tauri.conf.json         # fullscreen: true, decorations: false, bundle targets: deb, appimage, dmg
+    ├── Cargo.toml                  # Rust dependencies (tauri v2, global-shortcut, axum, tokio, qrcode, rand)
+    ├── tauri.conf.json             # fullscreen: true, decorations: false, strict CSP, bundle targets
     ├── capabilities/
-    │   └── default.json        # Tauri v2 permissions (core:window, core:event, global-shortcut)
+    │   └── default.json            # Least-privilege permissions (allow-listen/unlisten, set-cursor-visible)
     └── src/
-        ├── main.rs / lib.rs    # Tauri builder, state registration, global shortcuts, exit cleanup hooks
-        ├── app_launcher.rs     # จัดการ spawn/kill/monitor โปรเซส google-chrome-stable
-        ├── audio.rs            # เรียกใช้งาน wpctl (fallback pactl / osascript) อ่าน/ปรับเสียงและสลับ sink
-        ├── inhibitor.rs        # จัดการโปรเซส systemd-inhibit / caffeinate ตลอดอายุการทำงานของแอป
-        ├── remote_server.rs    # Embedded HTTP + WebSocket Server, QR SVG generator, Session Token & Key Router
-        └── remote_ui.html      # หน้าเว็บ Mobile Web Remote แบบฝังในไบนารี (`include_str!`)
+        ├── main.rs                 # Minimal binary entry point
+        ├── lib.rs                  # App Builder, config/state registration, global shortcuts & cleanup hooks
+        ├── error.rs                # Unified `AppError` / `AppResult<T>` (ข้อความ IPC ปลอดภัยไม่หลุด path/trace)
+        ├── config/
+        │   └── mod.rs              # โหลดและ validate `DSSI_*` env vars + ศูนย์รวมค่าคงที่ทั้งหมด
+        ├── commands/
+        │   ├── mod.rs
+        │   ├── app_commands.rs     # launch_app, close_active_app, get_active_app
+        │   ├── audio_commands.rs   # get_audio_status, set_volume, set_mute, set_audio_sink
+        │   ├── remote_commands.rs  # get_remote_info, regenerate_remote_token
+        │   └── system_commands.rs  # quit_launcher & cleanup_all
+        ├── launcher/
+        │   ├── mod.rs              # State & lifecycle orchestration (`AppLauncher`)
+        │   ├── chrome.rs           # Binary resolution, `0700` profile perms, kiosk flags, env sanitization
+        │   ├── lock.rs             # `SingletonLock` validation & stale lock cleanup
+        │   └── window.rs           # Cross-platform fullscreen focus restoration
+        ├── audio/
+        │   ├── mod.rs              # Public API, strict `sink_id` whitelist validation & command runner
+        │   ├── types.rs            # `AudioSink`, `AudioStatus`, `classify_sink_short`
+        │   ├── pipewire.rs         # Linux PipeWire (`wpctl`) runner & parser
+        │   ├── pulseaudio.rs       # Linux PulseAudio (`pactl`) fallback runner & parser
+        │   └── macos.rs            # macOS (`osascript` + `SwitchAudioSource`) runner & parser
+        ├── inhibitor/
+        │   └── mod.rs              # Sleep inhibition (`systemd-inhibit` / `caffeinate -d -i`)
+        └── remote/
+            ├── mod.rs              # Public facade (`RemoteServer`, `RemoteBridge`, `TauriRemoteBridge`)
+            ├── server.rs           # Axum HTTP + WebSocket server, security headers & graceful shutdown
+            ├── protocol.rs         # Strict typed serde enums (`NavKey`, `LaunchAppId`, `ClientMessage`)
+            ├── auth.rs             # CSPRNG `OsRng` token, constant-time compare, Host/Origin validation
+            ├── rate_limit.rs       # Per-IP HTTP 429 brute-force limiter & per-client command throttle
+            ├── qr.rs               # Offline SVG QR Code generator
+            ├── input_router.rs     # Type-safe OS keystroke synthesis (`libxdo`/`xdotool` / `osascript`)
+            └── assets/
+                └── remote_ui.html  # หน้าเว็บ Mobile Web Remote แบบฝังในไบนารี (`include_str!`)
 ```
 
 ---
 
-## 3. Critical Architectural Rules (กฎเหล็กที่ห้ามละเมิด)
+## 3. Critical Architectural & Security Rules (กฎเหล็กที่ห้ามละเมิด)
 
-### 3.1 Process Management (`google-chrome-stable`)
-1. **Single Active App Guarantee (`FR-2.1`):**
-   - เก็บสถานะโปรเซส Chrome ไว้ใน Managed State ของ Tauri พร้อม Lock ป้องกัน Race Condition
-   - ก่อนเปิดแอปใหม่ ต้องเช็คและปิดโปรเซสเก่าให้จบก่อนเสมอ
-2. **Isolated Chrome Profile (`FR-2.4`):**
-   - **บังคับส่ง** `--user-data-dir=<HOME>/.local/share/smarttv-launcher/chrome-profile` ทุกครั้งที่สั่งรัน Chrome (พร้อมตรวจสอบและล้าง `SingletonLock` ที่ค้างจากโปรเซสที่ตายแล้วก่อนเปิด)
+### 3.1 Environment Configuration & Secrets Hygiene
+1. **ไม่ Hardcode Magic Numbers:** ค่าคอนฟิกและค่า Timeout/Limits ทั้งหมดต้องอยู่ใน `src-tauri/src/config/mod.rs` (ฝั่ง Rust) และ `src/config/env.ts` (ฝั่ง Frontend)
+2. **แยก Runtime Env (`DSSI_*`) กับ Build Env (`VITE_*`) ชัดเจน:**
+   - `DSSI_*` อ่านเฉพาะฝั่ง Rust ตอนรันและ**ต้องถูกลบออกจาก Environment ของโปรเซสลูก** (`sanitize_child_env`) ก่อน `spawn` Chrome หรือคำสั่ง OS ใดๆ
+   - ห้ามใส่ Token, รหัสผ่าน หรือ Secret ใดๆ ใน `VITE_*` เด็ดขาด
+
+### 3.2 Process Management (`google-chrome-stable`)
+1. **Single Active App Guarantee (`FR-2.1`):** เก็บสถานะโปรเซส Chrome ไว้ใน `AppLauncher` พร้อม `op_lock` ป้องกัน Race Condition และปิดโปรเซสเก่าให้จบก่อนเปิดแอปใหม่เสมอ
+2. **Isolated Chrome Profile (`0700`) (`FR-2.4`):**
+   - บังคับส่ง `--user-data-dir=<HOME>/.local/share/smarttv-launcher/chrome-profile` (หรือ `DSSI_CHROME_PROFILE_DIR`) พร้อมตั้งสิทธิ์ Unix `0o700` และตรวจสอบล้าง `SingletonLock` ที่ตายแล้วก่อนเปิดเสมอ
 3. **App-Specific URLs, Flags & User-Agent (`FR-2.2`, `FR-2.3`, `FR-2.4`):**
-   - Chrome Flags พื้นฐานที่ใช้ร่วมกัน: `--kiosk`, `--no-first-run`, `--no-default-browser-check`, `--disable-session-crashed-bubble`, `--autoplay-policy=no-user-gesture-required`
-   - **YouTube:** เปิด `https://www.youtube.com/tv` **พร้อมแนบ `--user-agent=...` ของ Smart TV** เพื่อให้ได้ UI แบบ Leanback ควบคุมด้วยปุ่มลูกศรและรีโมทมือถือได้ 100%
-   - **Netflix:** เปิด `https://www.netflix.com` โดย **ไม่ปลอมเป็น Smart TV UA** เพื่อให้ Widevine DRM ทำงานได้ปกติ
-4. **Graceful Kill & External Exit Detection (`FR-2.5`):**
-   - เวลาสั่งปิดแอปสตรีมมิ่ง ให้ส่งสัญญาณ `SIGTERM` ก่อน (และ fallback `SIGKILL` ทั้ง Process Group หากค้างเกินเวลา)
-   - มี Background Watcher คอย `wait()` โปรเซสลูก เพื่อตรวจจับทั้งการสั่งปิดและกรณีผู้ใช้ปิดจากภายนอก (`Alt+F4`) แล้วเคลียร์สถานะ + emit `app-state-changed` + ดึงหน้าต่าง Tauri กลับมา Focus
+   - **YouTube:** เปิด `https://www.youtube.com/tv` พร้อม Smart TV User-Agent
+   - **Netflix:** เปิด `https://www.netflix.com` โดย **ไม่ปลอม UA** เพื่อรักษา Widevine DRM
+4. **Graceful Kill & External Exit Detection (`FR-2.5`):** ส่ง `SIGTERM` ก่อน (fallback `SIGKILL` ทั้ง Process Group) พร้อม Background Watcher คอย `wait()` ตรวจจับการปิดจากภายนอก
 
-### 3.2 Global Shortcuts & Keyboard Navigation
-1. **ห้ามดักปุ่ม `ESC` เป็น Global Shortcut เด็ดขาด (`FR-2.5`):**
-   - ลงทะเบียน Global Shortcut เฉพาะ `F12` และ `Alt+Home` เพื่อปิดแอปสตรีมมิ่งและกลับสู่หน้า Home
-2. **Local Shortcuts บนหน้า Home (`FR-1.5`, `FR-4.2`):**
-   - ปุ่ม `Q` / `Ctrl+Q` (ออกจากโหมดทีวี) และปุ่ม `R` (เปิด QR Code รีโมทมือถือ) **ต้องทำงานเฉพาะเมื่อหน้าต่าง Launcher มี Focus อยู่เท่านั้น** ห้ามผูกเป็น Global Shortcut เพราะจะชนเวลาพิมพ์ค้นหาใน YouTube/Netflix
-3. **10-Foot Spatial Navigation & Shadow DOM Safety (`FR-1.3`, `NFR-2`):**
-   - ทุก Lit Component ต้องใช้ Shared CSS Reset (`box-sizing: border-box`) ใน Shadow Root
-   - จัดการ 2D Focus Grid อย่างชัดเจน ไม่หลุด Focus เมื่อคลิกที่ว่าง และซ่อนเคอร์เซอร์อัตโนมัติหลังเมาส์นิ่งเกิน **3,000 ms**
+### 3.3 Global Shortcuts & Keyboard Navigation
+1. **ห้ามดักปุ่ม `ESC` เป็น Global Shortcut เด็ดขาด (`FR-2.5`):** ลงทะเบียน Global Shortcut เฉพาะ `F12` และ `Alt+Home` เท่านั้น
+2. **Local Shortcuts บนหน้า Home (`FR-1.5`, `FR-4.2`):** ปุ่ม `Q` / `Ctrl+Q` และ `R` ต้องทำงานเฉพาะผ่าน `SpatialNavController` เมื่อหน้าต่าง Launcher มี Focus เท่านั้น
+3. **10-Foot Spatial Navigation & Shadow DOM Safety (`FR-1.3`, `NFR-2`):** ทุก Lit Component ต้องใช้ `shadowResetStyles` และแยก Navigation/Cursor logic ไว้ใน Reactive Controllers
 
-### 3.3 Mobile Web Remote & Dual-Context Routing (`FR-4.1` – `FR-4.4`, `NFR-5`)
-1. **Offline Self-Contained QR & Web UI (`FR-4.1`, `FR-4.2`):**
-   - **ห้ามเรียก API สร้าง QR Code จากอินเทอร์เน็ตภายนอก** ให้สร้าง SVG QR Code ในฝั่ง Rust โดยตรง (เช่น crate `qrcode`) เพื่อให้ใช้งานในวง LAN ออฟไลน์ได้ 100%
-   - หาค่า LAN IPv4 ของเครื่องอัตโนมัติ (เช่นเทคนิค `UdpSocket::bind("0.0.0.0:0")` แล้ว `connect("8.8.8.8:80")` อ่าน `local_addr().ip()` โดยไม่ต้องส่งแพ็กเก็ตออกจริง พร้อม fallback สแกน network interfaces)
-   - เสิร์ฟหน้าเว็บ Mobile Remote (`docs/prototype/remote.html` ต้นแบบ) จากหน่วยความจำของ Rust (`include_str!`) บนพอร์ต LAN (เช่น `8765` และ fallback พอร์ตว่างอัตโนมัติหากพอร์ตชน)
-2. **Token Validation (`FR-4.1`, `NFR-5`):**
-   - ทุกการเชื่อมต่อ WebSocket (`/ws?t=<token>`) ต้องตรวจ Session Token ให้ตรงกับรหัสปัจจุบันเสมอ เมื่อผู้ใช้กด `regenerate_remote_token` ต้องปิด WebSocket เดิมทั้งหมดและอัปเดต `remote-clients-changed` เป็น `0` ทันที
-3. **Dual-Context Input Routing (`FR-4.4`):**
-   - **ขณะอยู่หน้า Home Launcher (`activeApp == null`):** แปลงปุ่มทิศทาง/`OK`/`Back` เป็น Tauri Event `remote-command` ส่งให้ `tv-app.ts` ขยับ Focus หรือกดเลือกเมนูบนหน้าจอ (และปลุก/รีเซ็ตสถานะหน้าจอตามปกติ)
-   - **ขณะเปิด YouTube TV / Netflix (`activeApp != null`):**
-     - ปุ่ม `up`, `down`, `left`, `right`, `select` (`Return`), `back` (`Escape`), `play_pause` (`space`): ส่ง Synthetic Keystroke เข้าระบบปฏิบัติการไปยังหน้าต่าง Chrome ที่แอ็กทีฟอยู่ (เช่นเรียก `xdotool key ...` / `libxdo` บน Linux หรือ `osascript` / `CGEvent` บน macOS)
-     - ปุ่ม `home`: เรียก `AppLauncher::close_active_app()` โดยตรงใน Rust เพื่อปิด Chrome และดึงหน้า Launcher กลับมาด้านหน้าสุด
-   - **คำสั่งระบบ (`volume`, `mute_toggle`, `launch`):** เรียกโมดูล `audio` / `AppLauncher` ใน Rust ได้ทันทีไม่ว่าอยู่หน้าใด พร้อม broadcast สถานะล่าสุดกลับไปยังทั้งหน้าทีวี (`audio-state-changed`) และมือถือทุกเครื่องที่เชื่อมต่ออยู่
+### 3.4 High-Security Hardening Standards
+1. **Strict Tauri CSP & Least-Privilege Capabilities:**
+   - **ห้ามใช้ `"csp": null` ใน `src-tauri/tauri.conf.json` เด็ดขาด**
+   - `src-tauri/capabilities/default.json` ต้องเปิดเฉพาะสิทธิ์ที่ Frontend เรียกจริง (`core:event:allow-listen`, `core:event:allow-unlisten`, `core:window:allow-set-cursor-visible`)
+2. **No `unsafeSVG` on Frontend:** ใน `remote-sheet.ts` ให้เรนเดอร์ QR Code SVG ผ่าน `<img src="data:image/svg+xml;charset=utf-8,..." />` เท่านั้น ห้ามใช้ `unsafeSVG` ฉีด SVG ดิบลง DOM
+3. **Mobile Web Remote & WebSocket Security (`src-tauri/src/remote/`):**
+   - สร้าง Session Token (10 ตัวอักษร) ด้วย `OsRng` (CSPRNG) และเปรียบเทียบด้วย `constant_time_eq` เท่านั้น
+   - ตรวจสอบ `Host` header (ป้องกัน DNS Rebinding) และ `Origin` header บน `/ws` (ป้องกัน CSWSH)
+   - แนบ Security Headers (`Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`) บน `GET /`
+   - บังคับใช้ `max_message_size(1024)` / `max_frame_size(1024)`, Connection Cap (`DSSI_REMOTE_MAX_CLIENTS`), Per-IP HTTP `429` Brute-Force Rate Limiter, และ Per-Client Command Throttling
+4. **Subprocess & Command Injection Prevention:**
+   - แปลงคำสั่ง WebSocket เป็น strict serde enum (`NavKey`, `LaunchAppId`) ห้ามส่ง `String` ดิบไปยัง `libxdo`/`xdotool`/`osascript`
+   - ตรวจสอบ `sink_id` ใน `audio::set_audio_sink` ด้วย Whitelist (Linux: `[A-Za-z0-9_.:-]`, ยาว ≤ 128, ห้ามขึ้นต้นด้วย `-`) ป้องกัน Flag/Argument Injection 100%
 
-### 3.4 OS Integration & Clean Shutdown (`FR-3.1`, `FR-3.2`, `NFR-3`)
-- ดักจับทั้ง `quit_launcher`, `WindowEvent::Destroyed` และ `RunEvent::Exit` เพื่อปิดทั้งโปรเซส Chrome, `systemd-inhibit`/`caffeinate` และหยุด Local Remote Server ไม่ให้เหลือ Zombie/Orphan Process หรือพอร์ตค้าง
+### 3.5 OS Integration & Clean Shutdown (`FR-3.1`, `FR-3.2`, `NFR-3`)
+- ดักจับทั้ง `quit_launcher`, `WindowEvent::Destroyed` และ `RunEvent::Exit` เพื่อปิด Chrome, `systemd-inhibit`/`caffeinate` และ `RemoteServer` อย่างสะอาด
 
 ---
 
@@ -118,14 +157,14 @@ dssi-smart-tv/
 - **Events (`Backend -> Frontend`):**
   - `app-state-changed`: `{ activeApp: "youtube" | "netflix" | null }`
   - `remote-clients-changed`: `{ connectedCount: usize }`
-  - `remote-command`: `{ action: "up" | "down" | "left" | "right" | "select" | "back" }`
+  - `remote-command`: `{ action: "up" | "down" | "left" | "right" | "select" | "back" | "home" | "play_pause" }`
   - `audio-state-changed`: `AudioStatus`
 
 ---
 
 ## 5. Verification Checklist สำหรับ Agent ก่อนส่งมอบงาน
 
-1. **Frontend Typecheck & Build:** รัน `npm run build` (`tsc --noEmit && vite build`) ผ่านโดยไม่มี Error
-2. **Rust Check, Clippy & Tests:** รัน `cargo clippy --all-targets -- -D warnings` และ `cargo test` ใน `src-tauri/` ผ่านทั้งหมด
-3. **Lifecycle & Remote Server Safety Review:** ตรวจสอบว่าทั้ง Chrome, Inhibitor และ Embedded Remote Server ปิดตัวอย่างสะอาด ไม่ค้างพอร์ตหรือโปรเซสลูก
-4. **Shortcut & Token Security Review:** ยืนยันว่าไม่ดัก `ESC` หรือตัวอักษรเดี่ยวเป็น Global Shortcut และ WebSocket ของรีโมทมีการตรวจเช็ค Session Token เสมอ
+1. **Frontend Typecheck & Build:** รัน `npm run build` (`tsc --noEmit && vite build`) ผ่าน 0 Errors
+2. **Rust Check, Clippy & Tests:** รัน `cargo clippy --all-targets -- -D warnings` และ `cargo test` ใน `src-tauri/` ผ่านทั้งหมด (และตรวจสอบ `#[cfg(...)]` ให้ปลอดภัยทั้ง Linux และ macOS Apple Silicon)
+3. **Security Hygiene Review:** ยืนยันว่าไม่มี `"csp": null`, ไม่มี `unsafeSVG`, ไม่มี `String` ดิบใน key router, มีการ validate `sink_id` และ `DSSI_*` env scrubbing ครบถ้วน
+4. **Lifecycle & Shortcut Review:** ยืนยันว่าไม่ดัก `ESC` หรือตัวอักษรเดี่ยวเป็น Global Shortcut และทุกโปรเซสลูก + Remote Server ปิดตัวอย่างสะอาด

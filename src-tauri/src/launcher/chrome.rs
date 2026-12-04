@@ -1,0 +1,252 @@
+use crate::config::{validate_executable_file, ENV_PREFIX};
+use crate::error::{AppError, AppResult};
+use crate::launcher::StreamingApp;
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Smart TV User-Agent used exclusively for YouTube TV Leanback mode (FR-2.2).
+/// Must NOT be used for Netflix (FR-2.3), which requires standard Chrome UA for Widevine DRM.
+pub const YOUTUBE_TV_USER_AGENT: &str =
+    "Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.5) AppleWebKit/537.36 (KHTML, like Gecko) 85.0.4183.93/6.5 TV Safari/537.36";
+
+const APP_DATA_DIR_NAME: &str = "smarttv-launcher";
+const PROFILE_DIR_NAME: &str = "chrome-profile";
+
+/// Builds the isolated Chrome command-line arguments for a given streaming app.
+pub fn build_chrome_args(app: StreamingApp, user_data_dir: &Path) -> Vec<String> {
+    let mut args = vec![
+        format!("--user-data-dir={}", user_data_dir.display()),
+        "--kiosk".to_string(),
+        "--no-first-run".to_string(),
+        "--no-default-browser-check".to_string(),
+        "--disable-session-crashed-bubble".to_string(),
+        "--autoplay-policy=no-user-gesture-required".to_string(),
+    ];
+
+    if app == StreamingApp::Youtube {
+        args.push(format!("--user-agent={YOUTUBE_TV_USER_AGENT}"));
+    }
+
+    args.push(app.url().to_string());
+    args
+}
+
+/// Resolves the isolated Chrome profile directory (custom override or `~/.local/share/smarttv-launcher/chrome-profile`).
+pub fn resolve_chrome_profile_dir(override_dir: Option<&Path>) -> AppResult<PathBuf> {
+    if let Some(dir) = override_dir {
+        return Ok(dir.to_path_buf());
+    }
+
+    let home = env::var("HOME")
+        .map_err(|_| AppError::Config("ไม่พบตำแหน่งโฟลเดอร์ผู้ใช้ (HOME)".to_string()))?;
+    Ok(PathBuf::from(home)
+        .join(".local")
+        .join("share")
+        .join(APP_DATA_DIR_NAME)
+        .join(PROFILE_DIR_NAME))
+}
+
+/// Creates the Chrome profile directory and restricts permissions to `0700` on Unix
+/// so other local users cannot inspect saved YouTube/Netflix session cookies.
+pub fn ensure_secure_profile_dir(profile_dir: &Path) -> AppResult<()> {
+    fs::create_dir_all(profile_dir).map_err(|err| {
+        eprintln!("[launcher] Failed to create Chrome profile directory: {err}");
+        AppError::Process("ไม่สามารถสร้างโฟลเดอร์โปรไฟล์ Chrome ได้".to_string())
+    })?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let owner_only = fs::Permissions::from_mode(0o700);
+        if let Some(parent) = profile_dir.parent() {
+            if parent.file_name().and_then(|n| n.to_str()) == Some(APP_DATA_DIR_NAME) {
+                if let Err(err) = fs::set_permissions(parent, owner_only.clone()) {
+                    eprintln!("[launcher] Warning: failed to set 0700 on app data dir: {err}");
+                }
+            }
+        }
+
+        fs::set_permissions(profile_dir, owner_only).map_err(|err| {
+            eprintln!("[launcher] Failed to set 0700 on Chrome profile directory: {err}");
+            AppError::Process("ไม่สามารถกำหนดสิทธิ์ความปลอดภัยให้โฟลเดอร์โปรไฟล์ Chrome ได้".to_string())
+        })?;
+    }
+
+    Ok(())
+}
+
+/// Strips all `DSSI_*` environment variables from a child `Command` so internal
+/// backend configuration is never exposed to spawned browser or helper processes.
+pub fn sanitize_child_env(cmd: &mut Command) {
+    sanitize_child_env_from_keys(cmd, env::vars().map(|(k, _)| k));
+}
+
+pub(crate) fn sanitize_child_env_from_keys<I>(cmd: &mut Command, keys: I)
+where
+    I: IntoIterator<Item = String>,
+{
+    for key in collect_dssi_env_keys(keys) {
+        cmd.env_remove(key);
+    }
+}
+
+/// Collects environment variable keys that start with `DSSI_` (case-sensitive prefix).
+pub fn collect_dssi_env_keys<I>(keys: I) -> Vec<String>
+where
+    I: IntoIterator<Item = String>,
+{
+    keys.into_iter()
+        .filter(|k| k.starts_with(ENV_PREFIX))
+        .collect()
+}
+
+/// Resolves Google Chrome binary:
+/// 1. Validated `DSSI_CHROME_BIN` override (if configured)
+/// 2. macOS `/Applications/Google Chrome.app` (on macOS)
+/// 3. `google-chrome-stable` or `google-chrome` in `PATH`
+///
+/// Never uses Chromium because Netflix requires Widevine DRM.
+pub fn resolve_chrome_binary(override_bin: Option<&Path>) -> AppResult<PathBuf> {
+    if let Some(custom_path) = override_bin {
+        return validate_executable_file(custom_path);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut mac_candidates = vec![PathBuf::from(
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        )];
+        if let Ok(home) = env::var("HOME") {
+            mac_candidates.push(
+                PathBuf::from(home)
+                    .join("Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+            );
+        }
+        for path in mac_candidates {
+            if validate_executable_file(&path).is_ok() {
+                return Ok(path);
+            }
+        }
+    }
+
+    let candidates = ["google-chrome-stable", "google-chrome"];
+    for bin in candidates {
+        if let Some(resolved) = find_executable_in_path(bin) {
+            return Ok(resolved);
+        }
+    }
+
+    Err(AppError::NotFound(
+        "ไม่พบ Google Chrome ในระบบ กรุณาติดตั้ง Google Chrome ก่อนใช้งาน".to_string(),
+    ))
+}
+
+fn find_executable_in_path(bin: &str) -> Option<PathBuf> {
+    let path_var = env::var_os("PATH")?;
+    for dir in env::split_paths(&path_var) {
+        let candidate = dir.join(bin);
+        if validate_executable_file(&candidate).is_ok() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn youtube_args_include_isolated_profile_kiosk_and_smart_tv_ua() {
+        let dir = PathBuf::from("/home/test/.local/share/smarttv-launcher/chrome-profile");
+        let args = build_chrome_args(StreamingApp::Youtube, &dir);
+
+        assert!(args.contains(&format!("--user-data-dir={}", dir.display())));
+        assert!(args.contains(&"--kiosk".to_string()));
+        assert!(args.contains(&"--no-first-run".to_string()));
+        assert!(args.contains(&"--no-default-browser-check".to_string()));
+        assert!(args.contains(&"--disable-session-crashed-bubble".to_string()));
+        assert!(args.contains(&"--autoplay-policy=no-user-gesture-required".to_string()));
+        assert!(args
+            .iter()
+            .any(|a| a.starts_with("--user-agent=") && a.contains("SMART-TV")));
+        assert_eq!(
+            args.last().map(String::as_str),
+            Some("https://www.youtube.com/tv")
+        );
+    }
+
+    #[test]
+    fn netflix_args_omit_smart_tv_user_agent_for_widevine() {
+        let dir = PathBuf::from("/home/test/.local/share/smarttv-launcher/chrome-profile");
+        let args = build_chrome_args(StreamingApp::Netflix, &dir);
+
+        assert!(args.contains(&format!("--user-data-dir={}", dir.display())));
+        assert!(args.contains(&"--kiosk".to_string()));
+        assert!(!args.iter().any(|a| a.starts_with("--user-agent=")));
+        assert_eq!(
+            args.last().map(String::as_str),
+            Some("https://www.netflix.com")
+        );
+    }
+
+    #[test]
+    fn collect_dssi_env_keys_filters_only_backend_env_vars() {
+        let keys = vec![
+            "PATH".to_string(),
+            "HOME".to_string(),
+            "DSSI_REMOTE_PORT".to_string(),
+            "DSSI_CHROME_BIN".to_string(),
+            "OTHER_DSSI_VAR".to_string(),
+        ];
+        let stripped = collect_dssi_env_keys(keys.clone());
+        assert_eq!(
+            stripped,
+            vec!["DSSI_REMOTE_PORT".to_string(), "DSSI_CHROME_BIN".to_string()]
+        );
+
+        let mut cmd = Command::new("true");
+        sanitize_child_env_from_keys(&mut cmd, keys);
+        let removed: Vec<String> = cmd
+            .get_envs()
+            .filter_map(|(k, v)| {
+                if v.is_none() {
+                    Some(k.to_string_lossy().into_owned())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert!(removed.contains(&"DSSI_REMOTE_PORT".to_string()));
+        assert!(removed.contains(&"DSSI_CHROME_BIN".to_string()));
+        assert!(!removed.contains(&"PATH".to_string()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_secure_profile_dir_enforces_0700_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = env::temp_dir().join(format!("dssi_perm_test_{nanos}"));
+        let app_dir = base.join("smarttv-launcher");
+        let profile_dir = app_dir.join("chrome-profile");
+
+        ensure_secure_profile_dir(&profile_dir).unwrap();
+
+        let app_mode = fs::metadata(&app_dir).unwrap().permissions().mode() & 0o777;
+        let profile_mode = fs::metadata(&profile_dir).unwrap().permissions().mode() & 0o777;
+
+        assert_eq!(app_mode, 0o700);
+        assert_eq!(profile_mode, 0o700);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+}

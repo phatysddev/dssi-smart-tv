@@ -1,52 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-
-export type AppId = "youtube" | "netflix";
-
-export type RemoteAction =
-  | "up"
-  | "down"
-  | "left"
-  | "right"
-  | "select"
-  | "back"
-  | "home"
-  | "play_pause";
-
-export interface AudioSink {
-  id: string;
-  name: string;
-  short: string;
-  isDefault: boolean;
-}
-
-export interface AudioStatus {
-  volume: number;
-  muted: boolean;
-  sinks: AudioSink[];
-}
-
-export interface RemoteServerInfo {
-  url: string;
-  qrSvg: string;
-  ip: string;
-  port: number;
-  token: string;
-  connectedCount: number;
-}
-
-export interface AppStateChangedPayload {
-  activeApp: AppId | null;
-}
-
-export interface RemoteClientsChangedPayload {
-  connectedCount: number;
-}
-
-export interface RemoteCommandPayload {
-  action: RemoteAction;
-}
+import type {
+  AppId,
+  AppStateChangedPayload,
+  AudioStatus,
+  RemoteClientsChangedPayload,
+  RemoteCommandPayload,
+  RemoteServerInfo,
+} from "../types/index.ts";
 
 export const APP_STATE_CHANGED_EVENT = "app-state-changed";
 export const REMOTE_CLIENTS_CHANGED_EVENT = "remote-clients-changed";

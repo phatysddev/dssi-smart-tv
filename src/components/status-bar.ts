@@ -1,10 +1,14 @@
 import { LitElement, css, html, nothing } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
-import type { AudioStatus } from "../ipc.ts";
+import { env } from "../config/env.ts";
 import { shadowResetStyles } from "../styles/shared.ts";
+import type { AudioStatus } from "../types/index.ts";
 
 @customElement("status-bar")
 export class StatusBar extends LitElement {
+  @property({ type: String })
+  appTitle = env.appTitle;
+
   @property({ type: Object })
   audio: AudioStatus = { volume: 70, muted: false, sinks: [] };
 
@@ -217,7 +221,7 @@ export class StatusBar extends LitElement {
 
     return html`
       <header class="topbar">
-        <div class="wordmark">DSSI TV</div>
+        <div class="wordmark">${this.appTitle}</div>
 
         <div class="topbar-right">
           <!-- FR-4.2 Mobile Remote Pill -->

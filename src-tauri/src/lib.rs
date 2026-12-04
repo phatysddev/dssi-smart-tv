@@ -1,104 +1,31 @@
-mod app_launcher;
 mod audio;
+mod commands;
+mod config;
+mod error;
 mod inhibitor;
-mod remote_server;
+mod launcher;
+mod remote;
 
-use app_launcher::AppLauncher;
-use audio::AudioStatus;
+use commands::app_commands::{close_active_app, get_active_app, launch_app};
+use commands::audio_commands::{get_audio_status, set_audio_sink, set_mute, set_volume};
+use commands::remote_commands::{get_remote_info, regenerate_remote_token};
+use commands::system_commands::{cleanup_all, quit_launcher};
+use config::AppConfig;
 use inhibitor::InhibitorGuard;
-use remote_server::{RemoteServer, RemoteServerInfo, TauriRemoteBridge};
+use launcher::AppLauncher;
+use remote::{RemoteServer, TauriRemoteBridge};
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
+use tauri::{Manager, RunEvent, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
-
-#[tauri::command(rename_all = "camelCase")]
-fn launch_app(
-    app: AppHandle,
-    launcher: State<'_, AppLauncher>,
-    app_id: String,
-) -> Result<(), String> {
-    launcher.launch_app(&app, &app_id)
-}
-
-#[tauri::command]
-fn close_active_app(app: AppHandle, launcher: State<'_, AppLauncher>) -> Result<(), String> {
-    launcher.close_active_app(&app)
-}
-
-#[tauri::command]
-fn get_active_app(launcher: State<'_, AppLauncher>) -> Option<String> {
-    launcher.active_app_id()
-}
-
-#[tauri::command]
-fn get_audio_status() -> Result<AudioStatus, String> {
-    audio::get_audio_status()
-}
-
-#[tauri::command]
-fn set_volume(app: AppHandle, volume: u8) -> Result<(), String> {
-    audio::set_volume(volume)?;
-    if let Some(remote) = app.try_state::<RemoteServer>() {
-        remote.notify_state_changed();
-    }
-    Ok(())
-}
-
-#[tauri::command]
-fn set_mute(app: AppHandle, muted: bool) -> Result<(), String> {
-    audio::set_mute(muted)?;
-    if let Some(remote) = app.try_state::<RemoteServer>() {
-        remote.notify_state_changed();
-    }
-    Ok(())
-}
-
-#[tauri::command(rename_all = "camelCase")]
-fn set_audio_sink(sink_id: String) -> Result<(), String> {
-    audio::set_audio_sink(&sink_id)
-}
-
-#[tauri::command]
-fn get_remote_info(app: AppHandle) -> Result<RemoteServerInfo, String> {
-    let remote = app
-        .try_state::<RemoteServer>()
-        .ok_or_else(|| "เซิร์ฟเวอร์รีโมทมือถือยังไม่พร้อมใช้งาน".to_string())?;
-    remote.info()
-}
-
-#[tauri::command]
-fn regenerate_remote_token(app: AppHandle) -> Result<RemoteServerInfo, String> {
-    let remote = app
-        .try_state::<RemoteServer>()
-        .ok_or_else(|| "เซิร์ฟเวอร์รีโมทมือถือยังไม่พร้อมใช้งาน".to_string())?;
-    remote.regenerate_token()
-}
-
-#[tauri::command]
-fn quit_launcher(app: AppHandle) -> Result<(), String> {
-    cleanup_all(&app);
-    app.exit(0);
-    Ok(())
-}
-
-fn cleanup_all(app: &AppHandle) {
-    if let Some(remote) = app.try_state::<RemoteServer>() {
-        remote.shutdown();
-    }
-    if let Some(launcher) = app.try_state::<AppLauncher>() {
-        launcher.shutdown();
-    }
-    if let Some(inhibitor) = app.try_state::<InhibitorGuard>() {
-        inhibitor.stop();
-    }
-}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let launcher = AppLauncher::new();
+    let config = AppConfig::load_from_env();
+    let launcher = AppLauncher::new(&config);
     let inhibitor = InhibitorGuard::start();
 
     let app = tauri::Builder::default()
+        .manage(config)
         .manage(launcher)
         .manage(inhibitor)
         .plugin(
@@ -131,15 +58,21 @@ pub fn run() {
                 }
             }
 
-            // FR-4.1: Start Embedded Local LAN Remote Server (HTTP + WebSocket + Offline QR).
-            let launcher_state = app.state::<AppLauncher>().inner().clone();
-            let bridge = Arc::new(TauriRemoteBridge::new(app.handle().clone(), launcher_state));
-            match RemoteServer::start(bridge) {
-                Ok(server) => {
-                    app.manage(server);
-                }
-                Err(err) => {
-                    eprintln!("[remote] Warning: failed to start embedded remote server: {err}");
+            // FR-4.1: Start Embedded Local LAN Remote Server if enabled via `DSSI_REMOTE_ENABLED`.
+            let cfg = app.state::<AppConfig>().inner().clone();
+            if cfg.remote_enabled {
+                let launcher_state = app.state::<AppLauncher>().inner().clone();
+                let bridge =
+                    Arc::new(TauriRemoteBridge::new(app.handle().clone(), launcher_state));
+                match RemoteServer::start(&cfg, bridge) {
+                    Ok(server) => {
+                        app.manage(server);
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "[remote] Warning: failed to start embedded remote server: {err}"
+                        );
+                    }
                 }
             }
 

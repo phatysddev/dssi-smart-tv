@@ -1,35 +1,75 @@
 # DSSI Smart TV Launcher
 
-แอปพลิเคชัน **Smart TV Launcher (Big Picture Mode)** สำหรับ Ubuntu Linux พัฒนาด้วย **Tauri v2 + Lit + Rust** ออกแบบหน้าตาแบบ **10-foot UI** เพื่อให้ควบคุมผ่านคีย์บอร์ดหรือรีโมทจากระยะไกลได้อย่างลื่นไหล พร้อมเปิดรับชม **YouTube (Leanback TV)** และ **Netflix (Widevine DRM)** ในโหมดเต็มจอเสมือนสมาร์ททีวีจริง
+แอปพลิเคชัน **Smart TV Launcher (Big Picture Mode)** สำหรับ Ubuntu Linux และ macOS Apple Silicon พัฒนาด้วย **Tauri v2 + Lit + Rust** ออกแบบหน้าตาแบบ **10-foot UI** เพื่อให้ควบคุมผ่านคีย์บอร์ดหรือสมาร์ทโฟนรีโมทจากระยะไกลได้อย่างลื่นไหล พร้อมเปิดรับชม **YouTube (Leanback TV)** และ **Netflix (Widevine DRM)** ในโหมดเต็มจอเสมือนสมาร์ททีวีจริง
 
 เอกสารความต้องการของระบบฉบับเต็มสามารถดูได้ที่ [docs/REQUIREMENT.md](docs/REQUIREMENT.md) และแนวทางการพัฒนาสำหรับ AI Agent ดูได้ที่ [AGENTS.md](AGENTS.md)
 
 ---
 
-## ฟีเจอร์หลัก (MVP)
+## ฟีเจอร์หลัก
 
-- **10-Foot Home Launcher UI:** การ์ดแอปขนาดใหญ่ชัดเจนสำหรับ **YouTube** และ **Netflix** รองรับการเลื่อน Focus ด้วยปุ่มลูกศรซ้าย-ขวาแบบไม่หลุด Focus และซ่อนเคอร์เซอร์เมาส์อัตโนมัติเมื่อไม่ขยับเกิน 3 วินาที
+- **10-Foot Home Launcher UI:** การ์ดแอปขนาดใหญ่ชัดเจนสำหรับ **YouTube** และ **Netflix** รองรับ 2D Spatial Navigation ด้วยปุ่มลูกศรแบบไม่หลุด Focus และซ่อนเคอร์เซอร์เมาส์อัตโนมัติเมื่อไม่ขยับเกิน 3 วินาที
 - **YouTube TV & Netflix Kiosk Mode:**
-  - เปิด YouTube ในโหมด Leanback (`https://www.youtube.com/tv`) พร้อม Smart TV User-Agent ที่บังคับด้วยปุ่มลูกศรได้ 100%
+  - เปิด YouTube ในโหมด Leanback (`https://www.youtube.com/tv`) พร้อม Smart TV User-Agent ที่บังคับด้วยปุ่มลูกศรและรีโมทได้ 100%
   - เปิด Netflix (`https://www.netflix.com`) ผ่าน Google Chrome แท้เพื่อรองรับ Widevine DRM
-  - แยก Browser Profile เฉพาะโหมดทีวีไว้ที่ `~/.local/share/smarttv-launcher/chrome-profile` เพื่อจำ Login แยกจากเบราว์เซอร์หลักและควบคุม Process ได้แม่นยำ
+  - แยก Browser Profile เฉพาะโหมดทีวีไว้ที่ `~/.local/share/smarttv-launcher/chrome-profile` (กำหนดสิทธิ์ `0700` เฉพาะเจ้าของบัญชี) เพื่อจำ Login แยกจากเบราว์เซอร์หลักและควบคุม Process ได้แม่นยำ
 - **Global Return-to-Home Shortcut:** กด `F12` หรือ `Alt+Home` ขณะดูสตรีมมิ่งเพื่อปิดแอปอย่างนุ่มนวล (`SIGTERM`) และสลับกลับมาหน้า Launcher ทันที
 - **Mobile Web Remote (สแกน QR Code ใช้มือถือเป็นรีโมท):**
-  - สแกน QR Code จากบนหน้าจอทีวีเพื่อเปิดหน้าเว็บรีโมทบนสมาร์ทโฟนผ่านวง Wi-Fi เดียวกันทันทีโดยไม่ต้องลงแอป
-  - รองรับ D-Pad / Touchpad, ปุ่ม Back / Home / Play-Pause, ปรับระดับเสียง/Mute แบบซิงก์สองทาง และปุ่มลัดเปิด YouTube / Netflix ทั้งขณะอยู่หน้าหลักและขณะดูสตรีมมิ่ง
+  - สแกน QR Code แบบ Offline SVG จากบนหน้าจอทีวีเพื่อเปิดหน้าเว็บรีโมทบนสมาร์ทโฟนผ่านวง Wi-Fi เดียวกันทันทีโดยไม่ต้องลงแอป
+  - รองรับ Unified Trackpad / D-Pad, ปุ่ม Back / Home / Play-Pause, ปรับระดับเสียง/Mute แบบซิงก์สองทาง และปุ่มลัดเปิด YouTube / Netflix ทั้งขณะอยู่หน้าหลักและขณะดูสตรีมมิ่ง
 - **OS Audio & Power Integration:**
-  - ป้องกันจอดับ/เครื่องหลับอัตโนมัติตลอดเวลาที่เปิด Launcher ด้วย `systemd-inhibit`
-  - ปรับระดับเสียงและสลับช่องสัญญาณเสียงออก HDMI ผ่าน `wpctl` (PipeWire) บนหน้าหลักโดยตรง
-  - จัดการ Cleanup โปรเซสลูกทั้งหมดอัตโนมัติเมื่อปิดโปรแกรม ไม่ทิ้งโปรเซสค้างในระบบ
+  - ป้องกันจอดับ/เครื่องหลับอัตโนมัติตลอดเวลาที่เปิด Launcher ด้วย `systemd-inhibit` (Linux) หรือ `caffeinate` (macOS)
+  - ปรับระดับเสียงและสลับช่องสัญญาณเสียงออก (HDMI / Bluetooth / Speakers) ผ่าน `wpctl` (PipeWire) / `pactl` (PulseAudio) หรือ `osascript` / `SwitchAudioSource` (macOS)
+  - จัดการ Cleanup โปรเซสลูกและ Local Server ทั้งหมดอัตโนมัติเมื่อปิดโปรแกรม ไม่ทิ้งโปรเซสหรือพอร์ตค้าง
+
+---
+
+## มาตรฐานความปลอดภัย (Security Hardening)
+
+- **Strict Tauri CSP & Least-Privilege Capabilities:** บังคับใช้ Content Security Policy ใน `src-tauri/tauri.conf.json` (บล็อกสคริปต์และรีซอร์สภายนอกทั้งหมด) และจำกัดสิทธิ์ใน `src-tauri/capabilities/default.json` เฉพาะ event listen/unlisten และซ่อนเคอร์เซอร์เท่านั้น
+- **Zero-XSS QR Code Rendering:** แสดง QR Code ผ่าน `<img src="data:image/svg+xml;charset=utf-8,..." />` แทนการฉีด SVG ดิบลง DOM (`unsafeSVG`) เพื่อรับประกัน SVG Sandboxing ระดับเบราว์เซอร์
+- **LAN WebSocket & HTTP Hardening:**
+  - สุ่ม Session Token ยาว 10 ตัวอักษรด้วย CSPRNG (`OsRng`) และตรวจสอบแบบ Constant-Time ป้องกัน Timing Attack
+  - ตรวจสอบ `Host` header (ป้องกัน DNS Rebinding) และ `Origin` header บน `/ws` (ป้องกัน Cross-Site WebSocket Hijacking)
+  - แนบ Security Headers (`Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`) บนหน้าเว็บรีโมท
+  - จำกัดขนาด WebSocket frame/message (`1024` bytes), จำกัดจำนวนเครื่องเชื่อมต่อพร้อมกัน (`DSSI_REMOTE_MAX_CLIENTS`), บล็อก Brute-Force ต่อ IP ด้วย HTTP `429 Too Many Requests` และทำ Per-Client Command Throttling
+- **Subprocess & Filesystem Isolation:**
+  - แปลงคำสั่งรีโมทเป็น Strict Typed Enums (`NavKey`, `LaunchAppId`) ตั้งแต่ชั้น Serde และตรวจสอบ `sink_id` ด้วย Whitelist (ห้ามขึ้นต้นด้วย `-`) ป้องกัน Argument/Command Injection 100%
+  - ตั้งสิทธิ์โฟลเดอร์โปรไฟล์ Chrome เป็น `0700` บน Unix และลบตัวแปร `DSSI_*` ออกจาก Environment ของโปรเซสลูกก่อน `spawn`
+
+---
+
+## การตั้งค่า Environment Variables (`.env.example`)
+
+ดูค่าทั้งหมดพร้อมคำอธิบายใน [`.env.example`](.env.example):
+
+### Backend Runtime (`DSSI_*` — อ่านฝั่ง Rust ตอนรัน, ไม่ฝังใน Frontend)
+
+| ตัวแปร | ค่าเริ่มต้น | คำอธิบาย |
+| :--- | :--- | :--- |
+| `DSSI_REMOTE_ENABLED` | `true` | เปิด/ปิด Embedded LAN Mobile Remote Server (ตั้งเป็น `false` เมื่อใช้บนเครือข่ายสาธารณะ) |
+| `DSSI_REMOTE_BIND_ADDR` | `0.0.0.0` | IP ที่ผูกพอร์ตเซิร์ฟเวอร์รีโมท (สามารถล็อกเป็น `127.0.0.1` หรือ IP การ์ดแลนเฉพาะได้) |
+| `DSSI_REMOTE_PORT` | `8765` | พอร์ตตั้งต้นของเซิร์ฟเวอร์รีโมท (fallback พอร์ตว่างอัตโนมัติเมื่อชน หรือตั้ง `0`) |
+| `DSSI_REMOTE_MAX_CLIENTS` | `4` | จำนวนสมาร์ทโฟนเชื่อมต่อ WebSocket พร้อมกันสูงสุด (`1`–`32`) |
+| `DSSI_CHROME_BIN` | *(ว่าง)* | กำหนดเส้นทางไบนารี Google Chrome เอง (ตรวจสอบว่าไฟล์มีอยู่จริงและเป็น executable) |
+| `DSSI_CHROME_PROFILE_DIR` | *(ว่าง)* | กำหนดโฟลเดอร์โปรไฟล์ Chrome แยกเอง (ค่าเริ่มต้น `~/.local/share/smarttv-launcher/chrome-profile`) |
+| `DSSI_CURSOR_IDLE_MS` | `3000` | ระยะเวลาซ่อนเคอร์เซอร์เมื่อไม่ขยับเมาส์ (มิลลิวินาที) |
+
+### Frontend Build-Time (`VITE_*` — เฉพาะค่า UI ที่ไม่ใช่ความลับ)
+
+| ตัวแปร | ค่าเริ่มต้น | คำอธิบาย |
+| :--- | :--- | :--- |
+| `VITE_CURSOR_IDLE_MS` | `3000` | ระยะเวลาซ่อนเคอร์เซอร์อัตโนมัติบนหน้าจอ TV Launcher (มิลลิวินาที) |
+| `VITE_APP_TITLE` | `"DSSI TV"` | ชื่อแบรนด์/Wordmark ที่แสดงบน Top Status Bar |
 
 ---
 
 ## Tech Stack
 
 - **Desktop Framework:** [Tauri v2](https://v2.tauri.app/) (Rust Backend + WebView Frontend)
-- **Frontend:** [Lit](https://lit.dev/) + TypeScript + Vite (Web Components)
-- **Backend / System Integration:** Rust (`std::process`, `tauri-plugin-global-shortcut`, PipeWire `wpctl`, `systemd-inhibit`)
-- **Streaming Runtime:** `google-chrome-stable` (Kiosk Mode + Isolated User Data Dir)
+- **Frontend:** [Lit](https://lit.dev/) (Web Components + Reactive Controllers) + TypeScript + Vite
+- **Backend / System Integration:** Rust (`axum`, `tokio`, `qrcode`, `rand::rngs::OsRng`, `tauri-plugin-global-shortcut`)
+- **Streaming Runtime:** `google-chrome-stable` (Kiosk Mode + Isolated `0700` Profile)
 
 ---
 
@@ -44,12 +84,12 @@ echo "deb [arch=amd64 signed-by=/usr/share/keyrings/google-chrome.gpg] http://dl
 sudo apt update && sudo apt install -y google-chrome-stable
 ```
 
-ตรวจสอบเครื่องมือระบบที่มีมาให้บน Ubuntu มาตรฐาน:
-- `wpctl` (PipeWire) หรือ `pactl` (PulseAudio)
+เครื่องมือระบบที่ใช้ร่วมกัน (มีมากับ Ubuntu มาตรฐาน):
+- `wpctl` (PipeWire) หรือ `pactl` (PulseAudio fallback)
 - `systemd-inhibit`
+- `libxdo` / `xdotool` (สำหรับส่งปุ่มควบคุมจากรีโมทมือถือเข้า Chrome)
 
 ### 2. ติดตั้ง Build Dependencies สำหรับนักพัฒนา
-ติดตั้งไลบรารีระบบสำหรับ Tauri v2 บน Ubuntu:
 
 ```bash
 sudo apt update
@@ -65,13 +105,12 @@ sudo apt install -y \
   librsvg2-dev
 ```
 
-และติดตั้งเครื่องมือหลัก:
-- **Node.js** `v20+` และ `npm` หรือ `pnpm`
-- **Rust** ผ่าน `rustup` (`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`)
+- **Node.js** `v20+` และ `npm`
+- **Rust** ผ่าน `rustup`
 
 ---
 
-## การเริ่มต้นพัฒนาและ Build (Development & Packaging)
+## การพัฒนา, ทดสอบ และ Build
 
 ```bash
 # 1. ติดตั้ง Frontend Dependencies
@@ -79,14 +118,19 @@ npm install
 
 # 2. รันโหมดพัฒนา (Tauri Dev Mode)
 npm run tauri dev
-# หรือ cargo tauri dev
 
-# 3. Build แพ็กเกจสำหรับติดตั้ง (.deb และ AppImage)
+# 3. ตรวจสอบ TypeScript + Frontend Build
+npm run build
+
+# 4. ตรวจสอบ Rust Clippy + Unit & Security Tests
+cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test
+
+# 5. Build แพ็กเกจสำหรับติดตั้ง (.deb และ AppImage บน Ubuntu)
 npm run tauri build
-# หรือ cargo tauri build
-```
 
-ไฟล์ติดตั้งที่ได้หลังการ Build จะอยู่ในโฟลเดอร์ `src-tauri/target/release/bundle/` (ทั้ง `.deb` และ `.AppImage`)
+# 6. Build แพ็กเกจสำหรับ macOS Apple Silicon (.dmg บนเครื่อง macOS)
+npm run build:macos
+```
 
 ---
 
@@ -94,24 +138,43 @@ npm run tauri build
 
 | ปุ่มลัด | การทำงาน | ขอบเขต |
 | :--- | :--- | :--- |
-| `ArrowLeft` / `ArrowRight` | เลื่อนสลับ Focus ระหว่างการ์ดแอปและปุ่มบนหน้าจอ | หน้า Home Launcher |
+| `ArrowUp/Down/Left/Right` | เลื่อนสลับ Focus ระหว่างการ์ดแอปและปุ่มควบคุม | หน้า Home Launcher |
 | `Enter` / `Space` | เปิดแอปหรือกดปุ่มที่กำลัง Focus อยู่ | หน้า Home Launcher |
 | `R` | เปิดหน้าต่าง QR Code สำหรับเชื่อมสมาร์ทโฟนเป็นรีโมท | หน้า Home Launcher |
 | `F12` หรือ `Alt+Home` | ปิดแอปสตรีมมิ่งที่เปิดอยู่และกลับสู่หน้าหลักทันที | **Global** (ใช้ได้ขณะดู YouTube/Netflix) |
-| `Ctrl+Q` (หรือ `Q` บนหน้า Home) | ปิดโปรแกรม Smart TV Launcher กลับสู่ Ubuntu Desktop | หน้า Home Launcher |
+| `Ctrl+Q` หรือ `Q` | เปิดหน้าต่างยืนยันปิด Smart TV Launcher กลับสู่เดสก์ท็อป | หน้า Home Launcher |
 
 > **หมายเหตุ:** ระบบจงใจไม่ใช้ปุ่ม `ESC` เป็นปุ่มกลับหน้าหลัก เพื่อไม่ให้ชนกับปุ่มย้อนกลับภายใน YouTube TV และ Netflix
 
 ---
 
-## โครงสร้างโปรเจกต์ (Target Structure)
+## โครงสร้างโปรเจกต์ (Modular Clean Architecture)
 
 ```text
 dssi-smart-tv/
+├── .env.example                    # ตัวอย่าง Environment Variables (DSSI_* และ VITE_*)
 ├── docs/
-│   └── REQUIREMENT.md      # เอกสาร SRS ฉบับเต็มสำหรับ MVP
-├── src/                    # Frontend (Lit + TypeScript + CSS สำหรับ 10-foot UI)
-├── src-tauri/              # Backend (Rust Tauri v2, Process Manager, Audio & Inhibitor)
-├── AGENTS.md               # คู่มือสถาปัตยกรรมและกฎเหล็กสำหรับ AI Coding Agents
-└── README.md               # เอกสารแนะนำโปรเจกต์และการติดตั้ง
+│   ├── REQUIREMENT.md              # เอกสาร SRS ฉบับเต็ม
+│   └── prototype/                  # ต้นแบบ UI หน้าทีวีและหน้ารีโมทมือถือ
+├── src/                            # Frontend (Lit + TypeScript + Vite)
+│   ├── config/env.ts               # Typed VITE_* environment loader
+│   ├── types/index.ts              # Shared TypeScript interfaces & unions
+│   ├── services/ipc.ts             # Typed Tauri IPC commands & event listeners
+│   ├── controllers/                # Lit Reactive Controllers (Spatial Nav & Idle Cursor)
+│   ├── styles/                     # Design tokens, global CSS & Shadow DOM reset
+│   └── components/                 # Modular Lit Web Components
+├── src-tauri/                      # Backend (Rust + Tauri v2)
+│   ├── tauri.conf.json             # Fullscreen kiosk config & strict CSP
+│   ├── capabilities/default.json   # Least-privilege Tauri v2 permissions
+│   └── src/
+│       ├── lib.rs & main.rs        # App builder, global shortcuts & shutdown hooks
+│       ├── error.rs                # Unified safe AppError / AppResult
+│       ├── config/                 # DSSI_* env validation & centralized constants
+│       ├── commands/               # Separated #[tauri::command] handlers
+│       ├── launcher/               # Chrome kiosk lifecycle, 0700 profile, lock & window focus
+│       ├── audio/                  # PipeWire, PulseAudio & macOS audio modules + sink validation
+│       ├── inhibitor/              # systemd-inhibit / caffeinate guard
+│       └── remote/                 # Hardened Axum HTTP/WS server, CSPRNG auth, rate limits, QR & key router
+├── AGENTS.md                       # คู่มือสถาปัตยกรรมและกฎเหล็กสำหรับ AI Coding Agents
+└── README.md                       # เอกสารแนะนำโปรเจกต์และการติดตั้ง
 ```

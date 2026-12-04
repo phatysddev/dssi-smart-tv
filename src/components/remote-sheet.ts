@@ -1,8 +1,21 @@
 import { LitElement, css, html } from "lit";
 import { customElement, property } from "lit/decorators.js";
-import { unsafeSVG } from "lit/directives/unsafe-svg.js";
-import type { RemoteServerInfo } from "../ipc.ts";
 import { shadowResetStyles } from "../styles/shared.ts";
+import type { RemoteServerInfo } from "../types/index.ts";
+
+/**
+ * Converts an offline-generated SVG string into a sandboxed `data:image/svg+xml` URI.
+ * Rendering via `<img>` guarantees browsers never execute scripts or event handlers
+ * inside the SVG (W3C SVG-in-IMG sandboxing) and remains fully compliant with strict CSP.
+ */
+function svgToSafeDataUri(svgMarkup: string | undefined): string | null {
+  if (!svgMarkup) return null;
+  const trimmed = svgMarkup.trim();
+  if (!trimmed.startsWith("<svg") && !trimmed.startsWith("<?xml")) {
+    return null;
+  }
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(trimmed)}`;
+}
 
 @customElement("remote-sheet")
 export class RemoteSheet extends LitElement {
@@ -113,10 +126,11 @@ export class RemoteSheet extends LitElement {
         overflow: hidden;
       }
 
-      .qr-box svg {
+      .qr-img {
         width: 100%;
         height: 100%;
         display: block;
+        object-fit: contain;
       }
 
       .qr-placeholder {
@@ -198,6 +212,7 @@ export class RemoteSheet extends LitElement {
     const count = this.connectedCount;
     const online = count > 0;
     const statusText = online ? `เชื่อมต่อแล้ว ${count} เครื่อง` : "รอการเชื่อมต่อ";
+    const qrDataUri = svgToSafeDataUri(this.info?.qrSvg);
 
     return html`
       <div
@@ -216,8 +231,13 @@ export class RemoteSheet extends LitElement {
         <p class="qr-desc">สแกนด้วยกล้องสมาร์ทโฟนในวง Wi-Fi เดียวกัน</p>
 
         <div class="qr-box">
-          ${this.info?.qrSvg
-            ? unsafeSVG(this.info.qrSvg)
+          ${qrDataUri
+            ? html`<img
+                class="qr-img"
+                src=${qrDataUri}
+                alt="Remote Pairing QR Code"
+                draggable="false"
+              />`
             : html`<span class="qr-placeholder">กำลังเตรียม QR...</span>`}
         </div>
 

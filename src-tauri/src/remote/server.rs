@@ -1,0 +1,946 @@
+use crate::config::{
+    AppConfig, WS_BROADCAST_CAPACITY, WS_MAX_FRAME_BYTES, WS_MAX_MESSAGE_BYTES,
+};
+use crate::error::{AppError, AppResult};
+use crate::remote::auth::{
+    constant_time_eq, generate_session_token, validate_host_header, validate_ws_origin,
+};
+use crate::remote::protocol::{
+    ClientMessage, RemoteServerInfo, RemoteStateMessage, WsQuery,
+};
+use crate::remote::qr::generate_qr_svg;
+use crate::remote::rate_limit::{AuthRateLimiter, CommandRateLimiter};
+use crate::remote::RemoteBridge;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::get;
+use axum::Router;
+use futures_util::{SinkExt, StreamExt};
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr, TcpListener as StdTcpListener, UdpSocket};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::thread::{self, JoinHandle};
+use tokio::sync::{broadcast, watch};
+
+const REMOTE_UI_HTML: &str = include_str!("assets/remote_ui.html");
+
+const REMOTE_UI_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' data:";
+
+#[derive(Debug, Clone)]
+enum ServerBroadcast {
+    State(String),
+    TokenRevoked(u64),
+    Shutdown,
+}
+
+struct TokenState {
+    token: String,
+    epoch: u64,
+}
+
+struct SharedState {
+    ip: String,
+    bind_addr: IpAddr,
+    port: u16,
+    max_clients: usize,
+    token_state: RwLock<TokenState>,
+    clients: Mutex<HashMap<u64, u64>>,
+    next_client_id: AtomicU64,
+    auth_limiter: AuthRateLimiter,
+    broadcast_tx: broadcast::Sender<ServerBroadcast>,
+    bridge: Arc<dyn RemoteBridge>,
+}
+
+impl SharedState {
+    fn connected_count(&self) -> usize {
+        self.clients
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .len()
+    }
+
+    fn current_info(&self) -> AppResult<RemoteServerInfo> {
+        let token = self
+            .token_state
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .token
+            .clone();
+        let url = format!("http://{}:{}/?t={}", self.ip, self.port, token);
+        let qr_svg = generate_qr_svg(&url)?;
+        let connected_count = self.connected_count();
+        Ok(RemoteServerInfo {
+            url,
+            qr_svg,
+            ip: self.ip.clone(),
+            port: self.port,
+            token,
+            connected_count,
+        })
+    }
+
+    fn build_state_json(&self) -> String {
+        let snap = self.bridge.snapshot();
+        let connected_count = self.connected_count();
+        serde_json::to_string(&RemoteStateMessage {
+            msg_type: "state",
+            active_app: snap.active_app,
+            volume: snap.volume,
+            muted: snap.muted,
+            connected_count,
+        })
+        .unwrap_or_else(|_| {
+            r#"{"type":"state","activeApp":null,"volume":70,"muted":false,"connectedCount":0}"#
+                .to_string()
+        })
+    }
+
+    fn broadcast_state(&self) {
+        let json = self.build_state_json();
+        let _ = self.broadcast_tx.send(ServerBroadcast::State(json));
+    }
+
+    /// Constant-time token validation preventing timing side-channel leaks.
+    fn validate_token(&self, candidate: &str) -> Option<u64> {
+        let guard = self.token_state.read().unwrap_or_else(|p| p.into_inner());
+        if !candidate.is_empty() && constant_time_eq(candidate.as_bytes(), guard.token.as_bytes()) {
+            Some(guard.epoch)
+        } else {
+            None
+        }
+    }
+
+    /// Atomically reserves a client slot up to `max_clients`. Returns `None` if at capacity.
+    fn try_register_client(&self, epoch: u64) -> Option<(u64, usize)> {
+        let mut clients = self.clients.lock().unwrap_or_else(|p| p.into_inner());
+        if clients.len() >= self.max_clients {
+            return None;
+        }
+        let client_id = self.next_client_id.fetch_add(1, Ordering::Relaxed) + 1;
+        clients.insert(client_id, epoch);
+        let count = clients.len();
+        drop(clients);
+        self.bridge.on_clients_changed(count);
+        Some((client_id, count))
+    }
+
+    fn unregister_client(&self, client_id: u64) {
+        let removed_count = {
+            let mut clients = self.clients.lock().unwrap_or_else(|p| p.into_inner());
+            if clients.remove(&client_id).is_some() {
+                Some(clients.len())
+            } else {
+                None
+            }
+        };
+
+        if let Some(count) = removed_count {
+            self.bridge.on_clients_changed(count);
+            self.broadcast_state();
+        }
+    }
+
+    fn regenerate_token(&self) -> AppResult<RemoteServerInfo> {
+        let revoked_epoch = {
+            let mut guard = self.token_state.write().unwrap_or_else(|p| p.into_inner());
+            let old_epoch = guard.epoch;
+            let mut next_token = generate_session_token();
+            while constant_time_eq(next_token.as_bytes(), guard.token.as_bytes()) {
+                next_token = generate_session_token();
+            }
+            guard.token = next_token;
+            guard.epoch = old_epoch + 1;
+            old_epoch
+        };
+
+        {
+            let mut clients = self.clients.lock().unwrap_or_else(|p| p.into_inner());
+            clients.clear();
+        }
+
+        self.bridge.on_clients_changed(0);
+        let _ = self
+            .broadcast_tx
+            .send(ServerBroadcast::TokenRevoked(revoked_epoch));
+
+        self.current_info()
+    }
+}
+
+struct ClientDropGuard {
+    shared: Arc<SharedState>,
+    client_id: u64,
+}
+
+impl Drop for ClientDropGuard {
+    fn drop(&mut self) {
+        self.shared.unregister_client(self.client_id);
+    }
+}
+
+/// Embedded LAN HTTP + WebSocket server for Mobile Web Remote (`FR-4`).
+pub struct RemoteServer {
+    shared: Arc<SharedState>,
+    shutdown_tx: watch::Sender<bool>,
+    shutdown_called: AtomicBool,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl RemoteServer {
+    /// Starts the embedded server using validated `AppConfig` settings (`DSSI_REMOTE_*`).
+    pub fn start(config: &AppConfig, bridge: Arc<dyn RemoteBridge>) -> AppResult<Self> {
+        Self::start_with_options(
+            config.remote_bind_addr,
+            config.remote_port,
+            config.remote_max_clients,
+            bridge,
+        )
+    }
+
+    /// Starts the embedded server with explicit bind address, preferred port, and client limit.
+    pub fn start_with_options(
+        bind_addr: IpAddr,
+        preferred_port: u16,
+        max_clients: usize,
+        bridge: Arc<dyn RemoteBridge>,
+    ) -> AppResult<Self> {
+        let std_listener = bind_listener_with_fallback(bind_addr, preferred_port)?;
+        std_listener.set_nonblocking(true).map_err(|err| {
+            eprintln!("[remote] Failed to set non-blocking listener: {err}");
+            AppError::Remote("ไม่สามารถตั้งค่าซ็อกเก็ตเซิร์ฟเวอร์รีโมทได้".to_string())
+        })?;
+
+        let port = std_listener
+            .local_addr()
+            .map_err(|err| {
+                eprintln!("[remote] Failed to read bound port: {err}");
+                AppError::Remote("ไม่สามารถอ่านพอร์ตของเซิร์ฟเวอร์รีโมทได้".to_string())
+            })?
+            .port();
+
+        let ip = if bind_addr.is_unspecified() {
+            detect_local_ipv4()
+        } else {
+            bind_addr.to_string()
+        };
+
+        let token = generate_session_token();
+        let (broadcast_tx, _) = broadcast::channel(WS_BROADCAST_CAPACITY);
+        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+
+        let shared = Arc::new(SharedState {
+            ip,
+            bind_addr,
+            port,
+            max_clients: max_clients.max(1),
+            token_state: RwLock::new(TokenState { token, epoch: 1 }),
+            clients: Mutex::new(HashMap::new()),
+            next_client_id: AtomicU64::new(0),
+            auth_limiter: AuthRateLimiter::default(),
+            broadcast_tx,
+            bridge,
+        });
+
+        let server_state = Arc::clone(&shared);
+        let worker = thread::Builder::new()
+            .name("dssi-remote-server".to_string())
+            .spawn(move || {
+                let runtime = match tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .build()
+                {
+                    Ok(rt) => rt,
+                    Err(err) => {
+                        eprintln!("[remote] Failed to start tokio runtime: {err}");
+                        return;
+                    }
+                };
+
+                runtime.block_on(async move {
+                    let listener = match tokio::net::TcpListener::from_std(std_listener) {
+                        Ok(l) => l,
+                        Err(err) => {
+                            eprintln!("[remote] Failed to convert TCP listener: {err}");
+                            return;
+                        }
+                    };
+
+                    let router = Router::new()
+                        .route("/", get(handle_index))
+                        .route("/ws", get(handle_ws_upgrade))
+                        .with_state(server_state);
+
+                    let service = router.into_make_service_with_connect_info::<SocketAddr>();
+                    let server = axum::serve(listener, service).with_graceful_shutdown(async move {
+                        while !*shutdown_rx.borrow() {
+                            if shutdown_rx.changed().await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+
+                    if let Err(err) = server.await {
+                        eprintln!("[remote] Server exited with error: {err}");
+                    }
+                });
+            })
+            .map_err(|err| {
+                eprintln!("[remote] Failed to spawn server thread: {err}");
+                AppError::Remote("ไม่สามารถเริ่มต้นเธรดเซิร์ฟเวอร์รีโมทได้".to_string())
+            })?;
+
+        Ok(Self {
+            shared,
+            shutdown_tx,
+            shutdown_called: AtomicBool::new(false),
+            worker: Mutex::new(Some(worker)),
+        })
+    }
+
+    pub fn info(&self) -> AppResult<RemoteServerInfo> {
+        self.shared.current_info()
+    }
+
+    pub fn regenerate_token(&self) -> AppResult<RemoteServerInfo> {
+        self.shared.regenerate_token()
+    }
+
+    pub fn notify_state_changed(&self) {
+        self.shared.broadcast_state();
+    }
+
+    /// Gracefully stops the embedded HTTP/WebSocket server and releases its bound port (NFR-3).
+    pub fn shutdown(&self) {
+        if self.shutdown_called.swap(true, Ordering::SeqCst) {
+            return;
+        }
+
+        let _ = self.shared.broadcast_tx.send(ServerBroadcast::Shutdown);
+        let _ = self.shutdown_tx.send(true);
+
+        if let Some(handle) = self
+            .worker
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for RemoteServer {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+async fn handle_index(headers: HeaderMap, State(shared): State<Arc<SharedState>>) -> Response {
+    if !validate_host_header(&headers, &shared.ip, shared.bind_addr, shared.port) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+
+    let mut response = Html(REMOTE_UI_HTML).into_response();
+    let hdrs = response.headers_mut();
+    hdrs.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(REMOTE_UI_CSP),
+    );
+    hdrs.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    hdrs.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    hdrs.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    hdrs.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+async fn handle_ws_upgrade(
+    ws: WebSocketUpgrade,
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(query): Query<WsQuery>,
+    State(shared): State<Arc<SharedState>>,
+) -> Response {
+    // 1. DNS Rebinding defense: verify Host header
+    if !validate_host_header(&headers, &shared.ip, shared.bind_addr, shared.port) {
+        return (StatusCode::FORBIDDEN, "Invalid Host header").into_response();
+    }
+
+    // 2. CSWSH defense: verify Origin header when present
+    if !validate_ws_origin(&headers, &shared.ip, shared.bind_addr, shared.port) {
+        return (StatusCode::FORBIDDEN, "Invalid Origin header").into_response();
+    }
+
+    // 3. Brute-force defense: enforce per-IP failed auth rate limit
+    let peer_ip = peer_addr.ip();
+    if shared.auth_limiter.is_blocked(peer_ip) {
+        return (StatusCode::TOO_MANY_REQUESTS, "Too many failed pairing attempts").into_response();
+    }
+
+    // 4. Constant-time session token verification
+    let token = query.t.trim();
+    let ws = ws
+        .max_message_size(WS_MAX_MESSAGE_BYTES)
+        .max_frame_size(WS_MAX_FRAME_BYTES);
+
+    let Some(client_epoch) = shared.validate_token(token) else {
+        let now_blocked = shared.auth_limiter.record_failure(peer_ip);
+        if now_blocked {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many failed pairing attempts",
+            )
+                .into_response();
+        }
+        return ws
+            .on_upgrade(|mut socket| async move {
+                let _ = socket
+                    .send(Message::Text(r#"{"type":"token_rejected"}"#.into()))
+                    .await;
+                let _ = socket.close().await;
+            })
+            .into_response();
+    };
+
+    shared.auth_limiter.record_success(peer_ip);
+
+    // 5. Subscribe BEFORE registering so no revocation/shutdown events can slip through,
+    //    and atomically enforce `DSSI_REMOTE_MAX_CLIENTS`.
+    let rx = shared.broadcast_tx.subscribe();
+    let Some((client_id, _count)) = shared.try_register_client(client_epoch) else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Maximum remote client limit reached",
+        )
+            .into_response();
+    };
+
+    let drop_guard = ClientDropGuard {
+        shared: Arc::clone(&shared),
+        client_id,
+    };
+
+    ws.on_upgrade(move |socket| {
+        handle_ws_connection(socket, client_epoch, rx, drop_guard, shared)
+    })
+    .into_response()
+}
+
+async fn handle_ws_connection(
+    mut socket: WebSocket,
+    client_epoch: u64,
+    mut rx: broadcast::Receiver<ServerBroadcast>,
+    _drop_guard: ClientDropGuard,
+    shared: Arc<SharedState>,
+) {
+    // Send initial state to this client and update connectedCount on other clients.
+    let initial_state = shared.build_state_json();
+    if socket
+        .send(Message::Text(initial_state.into()))
+        .await
+        .is_err()
+    {
+        return;
+    }
+    shared.broadcast_state();
+
+    let (mut sink, mut stream) = socket.split();
+    let mut cmd_limiter = CommandRateLimiter::default();
+
+    loop {
+        tokio::select! {
+            broadcast_res = rx.recv() => {
+                match broadcast_res {
+                    Ok(ServerBroadcast::State(json)) => {
+                        if sink.send(Message::Text(json.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(ServerBroadcast::TokenRevoked(revoked_epoch)) => {
+                        if client_epoch <= revoked_epoch {
+                            let _ = sink
+                                .send(Message::Text(r#"{"type":"token_rejected"}"#.into()))
+                                .await;
+                            let _ = sink.close().await;
+                            break;
+                        }
+                    }
+                    Ok(ServerBroadcast::Shutdown) => {
+                        let _ = sink.close().await;
+                        break;
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        let latest = shared.build_state_json();
+                        if sink.send(Message::Text(latest.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            incoming = stream.next() => {
+                match incoming {
+                    Some(Ok(Message::Text(text))) => {
+                        if text.len() > WS_MAX_MESSAGE_BYTES {
+                            let _ = sink.close().await;
+                            break;
+                        }
+                        if !cmd_limiter.allow() {
+                            continue;
+                        }
+                        if let Ok(cmd) = serde_json::from_str::<ClientMessage>(text.as_str()) {
+                            let shared_clone = Arc::clone(&shared);
+                            tokio::task::spawn_blocking(move || {
+                                dispatch_client_command(&shared_clone, cmd);
+                            });
+                        }
+                    }
+                    Some(Ok(Message::Ping(payload))) => {
+                        if sink.send(Message::Pong(payload)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) => break,
+                }
+            }
+        }
+    }
+}
+
+fn dispatch_client_command(shared: &SharedState, cmd: ClientMessage) {
+    match cmd {
+        ClientMessage::Nav { key } => {
+            shared.bridge.on_nav(key);
+        }
+        ClientMessage::Volume { delta } => {
+            shared.bridge.on_volume(delta);
+            shared.broadcast_state();
+        }
+        ClientMessage::MuteToggle => {
+            shared.bridge.on_mute_toggle();
+            shared.broadcast_state();
+        }
+        ClientMessage::Launch { app_id } => {
+            shared.bridge.on_launch(app_id);
+            shared.broadcast_state();
+        }
+    }
+}
+
+fn bind_listener_with_fallback(bind_addr: IpAddr, preferred_port: u16) -> AppResult<StdTcpListener> {
+    if preferred_port != 0 {
+        let primary = SocketAddr::new(bind_addr, preferred_port);
+        if let Ok(listener) = StdTcpListener::bind(primary) {
+            return Ok(listener);
+        }
+    }
+
+    let fallback = SocketAddr::new(bind_addr, 0);
+    StdTcpListener::bind(fallback).map_err(|err| {
+        eprintln!("[remote] Failed to bind TCP listener on {bind_addr}: {err}");
+        AppError::Remote("ไม่สามารถเปิดพอร์ตเซิร์ฟเวอร์รีโมทได้".to_string())
+    })
+}
+
+/// Detects the machine's local LAN IPv4 address offline without sending any network packets.
+pub fn detect_local_ipv4() -> String {
+    for probe in ["8.8.8.8:80", "1.1.1.1:80", "10.255.255.255:1"] {
+        if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+            if sock.connect(probe).is_ok() {
+                if let Ok(addr) = sock.local_addr() {
+                    if let IpAddr::V4(ipv4) = addr.ip() {
+                        if !ipv4.is_loopback() && !ipv4.is_unspecified() {
+                            return ipv4.to_string();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    "127.0.0.1".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote::protocol::{LaunchAppId, NavKey, RemoteStateSnapshot};
+    use std::net::Ipv4Addr;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+    use tokio_tungstenite::connect_async;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::http::HeaderValue as WsHeaderValue;
+    use tokio_tungstenite::tungstenite::Message as ClientWsMessage;
+
+    struct MockBridge {
+        state: Mutex<RemoteStateSnapshot>,
+        nav_events: Mutex<Vec<NavKey>>,
+        client_counts: Mutex<Vec<usize>>,
+    }
+
+    impl MockBridge {
+        fn new() -> Self {
+            Self {
+                state: Mutex::new(RemoteStateSnapshot {
+                    active_app: None,
+                    volume: 70,
+                    muted: false,
+                }),
+                nav_events: Mutex::new(Vec::new()),
+                client_counts: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl RemoteBridge for MockBridge {
+        fn snapshot(&self) -> RemoteStateSnapshot {
+            self.state.lock().unwrap().clone()
+        }
+
+        fn on_clients_changed(&self, connected_count: usize) {
+            self.client_counts.lock().unwrap().push(connected_count);
+        }
+
+        fn on_nav(&self, key: NavKey) {
+            self.nav_events.lock().unwrap().push(key);
+        }
+
+        fn on_volume(&self, delta: i32) {
+            let mut s = self.state.lock().unwrap();
+            s.muted = false;
+            s.volume = (i32::from(s.volume) + delta).clamp(0, 100) as u8;
+        }
+
+        fn on_mute_toggle(&self) {
+            let mut s = self.state.lock().unwrap();
+            s.muted = !s.muted;
+        }
+
+        fn on_launch(&self, app_id: LaunchAppId) {
+            let mut s = self.state.lock().unwrap();
+            s.active_app = Some(app_id.as_str().to_string());
+        }
+    }
+
+    #[test]
+    fn port_fallback_succeeds_when_preferred_port_is_occupied() {
+        let blocker = StdTcpListener::bind("127.0.0.1:0").unwrap();
+        let occupied_port = blocker.local_addr().unwrap().port();
+
+        let bridge = Arc::new(MockBridge::new());
+        let server = RemoteServer::start_with_options(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            occupied_port,
+            4,
+            bridge,
+        )
+        .unwrap();
+        let info = server.info().unwrap();
+
+        assert_ne!(info.port, occupied_port);
+        assert!(info.port > 0);
+        assert!(info.url.contains(&format!(":{}", info.port)));
+        server.shutdown();
+    }
+
+    #[tokio::test]
+    async fn index_serves_strict_security_headers_and_blocks_dns_rebinding_host() {
+        let bridge = Arc::new(MockBridge::new());
+        let server = RemoteServer::start_with_options(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            0,
+            4,
+            bridge,
+        )
+        .unwrap();
+        let info = server.info().unwrap();
+
+        // 1. Valid Host -> 200 OK + required security headers
+        let mut stream = TcpStream::connect(("127.0.0.1", info.port)).await.unwrap();
+        let req = format!(
+            "GET / HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+            info.port
+        );
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).await.unwrap();
+        let resp = String::from_utf8_lossy(&buf).to_lowercase();
+
+        assert!(resp.starts_with("http/1.1 200 ok"));
+        assert!(resp.contains("content-security-policy: default-src 'none'"));
+        assert!(resp.contains("x-content-type-options: nosniff"));
+        assert!(resp.contains("x-frame-options: deny"));
+        assert!(resp.contains("referrer-policy: no-referrer"));
+        assert!(resp.contains("cache-control: no-store"));
+
+        // 2. DNS Rebinding Host -> 403 Forbidden
+        let mut bad_stream = TcpStream::connect(("127.0.0.1", info.port)).await.unwrap();
+        let bad_req = format!(
+            "GET / HTTP/1.1\r\nHost: evil.rebinding.test:{}\r\nConnection: close\r\n\r\n",
+            info.port
+        );
+        bad_stream.write_all(bad_req.as_bytes()).await.unwrap();
+        let mut bad_buf = Vec::new();
+        bad_stream.read_to_end(&mut bad_buf).await.unwrap();
+        let bad_resp = String::from_utf8_lossy(&bad_buf);
+        assert!(bad_resp.starts_with("HTTP/1.1 403"));
+
+        server.shutdown();
+    }
+
+    #[tokio::test]
+    async fn websocket_blocks_cross_site_origin_for_cswsh_defense() {
+        let bridge = Arc::new(MockBridge::new());
+        let server = RemoteServer::start_with_options(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            0,
+            4,
+            bridge,
+        )
+        .unwrap();
+        let info = server.info().unwrap();
+
+        let url = format!("ws://127.0.0.1:{}/ws?t={}", info.port, info.token);
+        let mut req = url.into_client_request().unwrap();
+        req.headers_mut()
+            .insert("Origin", WsHeaderValue::from_static("https://evil.example"));
+
+        let err = connect_async(req).await.unwrap_err();
+        let err_str = err.to_string();
+        assert!(
+            err_str.contains("403"),
+            "expected HTTP 403 Forbidden for cross-site Origin, got: {err_str}"
+        );
+
+        server.shutdown();
+    }
+
+    #[tokio::test]
+    async fn websocket_rate_limits_brute_force_with_http_429() {
+        let bridge = Arc::new(MockBridge::new());
+        let server = RemoteServer::start_with_options(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            0,
+            4,
+            bridge,
+        )
+        .unwrap();
+        let info = server.info().unwrap();
+
+        let bad_url = format!("ws://127.0.0.1:{}/ws?t=WRONGTOKEN", info.port);
+
+        // First 4 bad attempts receive token_rejected (preserving expired-token UX)
+        for _ in 0..4 {
+            let (mut bad_ws, _) = connect_async(&bad_url).await.unwrap();
+            let msg = tokio::time::timeout(Duration::from_secs(2), bad_ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let json: serde_json::Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+            assert_eq!(json["type"], "token_rejected");
+        }
+
+        // 5th bad attempt triggers the brute-force block -> HTTP 429 Too Many Requests
+        let err = connect_async(&bad_url).await.unwrap_err();
+        assert!(
+            err.to_string().contains("429"),
+            "expected HTTP 429 Too Many Requests after 5 failed attempts, got: {err}"
+        );
+
+        // Even with the valid token from the same blocked IP, HTTP 429 persists
+        let good_url = format!("ws://127.0.0.1:{}/ws?t={}", info.port, info.token);
+        let blocked_err = connect_async(&good_url).await.unwrap_err();
+        assert!(
+            blocked_err.to_string().contains("429"),
+            "expected HTTP 429 while IP is rate-limited, got: {blocked_err}"
+        );
+
+        server.shutdown();
+    }
+
+    #[tokio::test]
+    async fn websocket_enforces_max_clients_and_max_payload_size() {
+        let bridge = Arc::new(MockBridge::new());
+        let server = RemoteServer::start_with_options(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            0,
+            2,
+            bridge,
+        )
+        .unwrap();
+        let info = server.info().unwrap();
+        let good_url = format!("ws://127.0.0.1:{}/ws?t={}", info.port, info.token);
+
+        let (mut ws1, _) = connect_async(&good_url).await.unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(2), ws1.next()).await;
+
+        let (mut ws2, _) = connect_async(&good_url).await.unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(2), ws2.next()).await;
+
+        assert_eq!(server.info().unwrap().connected_count, 2);
+
+        // 3rd client exceeds max_clients=2 -> HTTP 503 Service Unavailable
+        let cap_err = connect_async(&good_url).await.unwrap_err();
+        assert!(
+            cap_err.to_string().contains("503"),
+            "expected HTTP 503 when max_clients reached, got: {cap_err}"
+        );
+
+        // Oversized payload (> 1024 bytes) causes server to terminate ws1 cleanly
+        let huge_payload = "A".repeat(2048);
+        let _ = ws1.send(ClientWsMessage::Text(huge_payload.into())).await;
+
+        let mut closed = false;
+        for _ in 0..5 {
+            match tokio::time::timeout(Duration::from_secs(2), ws1.next()).await {
+                Ok(Some(Ok(ClientWsMessage::Close(_)))) | Ok(Some(Err(_))) | Ok(None) => {
+                    closed = true;
+                    break;
+                }
+                Ok(Some(Ok(_))) => continue,
+                Err(_) => break,
+            }
+        }
+        assert!(closed, "expected oversized WebSocket message to close connection");
+
+        server.shutdown();
+    }
+
+    #[tokio::test]
+    async fn websocket_validates_token_routes_commands_and_revokes_on_regenerate() {
+        let bridge = Arc::new(MockBridge::new());
+        let server = RemoteServer::start_with_options(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            0,
+            4,
+            bridge.clone(),
+        )
+        .unwrap();
+        let info = server.info().unwrap();
+
+        // 1. Valid token with matching Origin connects, receives initial state, and increments connectedCount.
+        let good_url = format!("ws://127.0.0.1:{}/ws?t={}", info.port, info.token);
+        let mut req = good_url.into_client_request().unwrap();
+        req.headers_mut().insert(
+            "Origin",
+            WsHeaderValue::from_str(&format!("http://127.0.0.1:{}", info.port)).unwrap(),
+        );
+        let (mut ws, _) = connect_async(req).await.unwrap();
+
+        let init_msg = tokio::time::timeout(Duration::from_secs(2), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let init_json: serde_json::Value =
+            serde_json::from_str(init_msg.to_text().unwrap()).unwrap();
+        assert_eq!(init_json["type"], "state");
+        assert_eq!(init_json["volume"], 70);
+        assert_eq!(init_json["muted"], false);
+        assert_eq!(init_json["connectedCount"], 1);
+        assert_eq!(server.info().unwrap().connected_count, 1);
+
+        // 2. Send typed nav + volume commands and verify state broadcast.
+        ws.send(ClientWsMessage::Text(
+            r#"{"type":"nav","key":"right"}"#.into(),
+        ))
+        .await
+        .unwrap();
+        ws.send(ClientWsMessage::Text(
+            r#"{"type":"volume","delta":5}"#.into(),
+        ))
+        .await
+        .unwrap();
+
+        let mut saw_vol_75 = false;
+        for _ in 0..5 {
+            if let Ok(Some(Ok(ClientWsMessage::Text(txt)))) =
+                tokio::time::timeout(Duration::from_secs(2), ws.next()).await
+            {
+                let v: serde_json::Value = serde_json::from_str(&txt).unwrap();
+                if v["type"] == "state" && v["volume"] == 75 {
+                    saw_vol_75 = true;
+                    break;
+                }
+            }
+        }
+        assert!(saw_vol_75, "expected broadcast state with volume 75");
+        assert!(bridge.nav_events.lock().unwrap().contains(&NavKey::Right));
+
+        // 3. Regenerating token resets connectedCount to 0 and revokes existing client.
+        let next_info = server.regenerate_token().unwrap();
+        assert_ne!(next_info.token, info.token);
+        assert_eq!(next_info.connected_count, 0);
+
+        let mut saw_revoked = false;
+        for _ in 0..5 {
+            match tokio::time::timeout(Duration::from_secs(2), ws.next()).await {
+                Ok(Some(Ok(ClientWsMessage::Text(txt)))) => {
+                    let v: serde_json::Value = serde_json::from_str(&txt).unwrap();
+                    if v["type"] == "token_rejected" {
+                        saw_revoked = true;
+                        break;
+                    }
+                }
+                Ok(Some(Ok(ClientWsMessage::Close(_)))) | Ok(None) => break,
+                _ => break,
+            }
+        }
+        assert!(saw_revoked, "expected token_rejected on regenerate");
+
+        server.shutdown();
+    }
+
+    #[tokio::test]
+    async fn websocket_throttles_command_flood_per_client() {
+        let bridge = Arc::new(MockBridge::new());
+        let server = RemoteServer::start_with_options(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            0,
+            4,
+            bridge.clone(),
+        )
+        .unwrap();
+        let info = server.info().unwrap();
+        let good_url = format!("ws://127.0.0.1:{}/ws?t={}", info.port, info.token);
+
+        let (mut ws, _) = connect_async(&good_url).await.unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(2), ws.next()).await;
+
+        // Send 35 rapid nav commands within milliseconds (limit is 20/sec)
+        for _ in 0..35 {
+            ws.send(ClientWsMessage::Text(
+                r#"{"type":"nav","key":"up"}"#.into(),
+            ))
+            .await
+            .unwrap();
+        }
+
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let received = bridge.nav_events.lock().unwrap().len();
+        assert!(
+            received <= crate::config::WS_CLIENT_MAX_COMMANDS_PER_WINDOW,
+            "expected command throttling to cap events at <= {}, got {received}",
+            crate::config::WS_CLIENT_MAX_COMMANDS_PER_WINDOW
+        );
+        assert!(received >= 1, "expected allowed commands to pass through");
+
+        server.shutdown();
+    }
+}

@@ -1,9 +1,11 @@
+use crate::config::{INHIBITOR_POLL_INTERVAL, INHIBITOR_SIGTERM_TIMEOUT};
+use crate::launcher::chrome::sanitize_child_env;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// Manages a sleep-inhibition child process (`systemd-inhibit` on Linux, `caffeinate -di` on macOS)
 /// to prevent screen blanking and sleep for the lifetime of the Smart TV Launcher (FR-3.1, NFR-3).
@@ -34,6 +36,7 @@ impl InhibitorGuard {
             c
         };
 
+        sanitize_child_env(&mut cmd);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -91,7 +94,7 @@ impl InhibitorGuard {
                 }
             }
 
-            let deadline = Instant::now() + Duration::from_millis(800);
+            let deadline = Instant::now() + INHIBITOR_SIGTERM_TIMEOUT;
             loop {
                 match child.try_wait() {
                     Ok(Some(_)) => return,
@@ -99,7 +102,7 @@ impl InhibitorGuard {
                         if Instant::now() >= deadline {
                             break;
                         }
-                        thread::sleep(Duration::from_millis(30));
+                        thread::sleep(INHIBITOR_POLL_INTERVAL);
                     }
                     Err(_) => break,
                 }

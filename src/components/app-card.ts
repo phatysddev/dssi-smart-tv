@@ -1,7 +1,7 @@
 import { LitElement, css, html } from "lit";
 import { customElement, property } from "lit/decorators.js";
-import type { AppId } from "../ipc.ts";
 import { shadowResetStyles } from "../styles/shared.ts";
+import type { AppId } from "../types/index.ts";
 
 @customElement("app-card")
 export class AppCard extends LitElement {

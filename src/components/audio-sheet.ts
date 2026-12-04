@@ -1,7 +1,7 @@
 import { LitElement, css, html, type PropertyValues } from "lit";
 import { customElement, property } from "lit/decorators.js";
-import type { AudioStatus } from "../ipc.ts";
 import { shadowResetStyles } from "../styles/shared.ts";
+import type { AudioStatus } from "../types/index.ts";
 
 @customElement("audio-sheet")
 export class AudioSheet extends LitElement {
