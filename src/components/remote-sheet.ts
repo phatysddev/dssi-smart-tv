@@ -1,0 +1,259 @@
+import { LitElement, css, html } from "lit";
+import { customElement, property } from "lit/decorators.js";
+import { unsafeSVG } from "lit/directives/unsafe-svg.js";
+import type { RemoteServerInfo } from "../ipc.ts";
+import { shadowResetStyles } from "../styles/shared.ts";
+
+@customElement("remote-sheet")
+export class RemoteSheet extends LitElement {
+  @property({ type: Boolean })
+  open = false;
+
+  @property({ type: Object })
+  info: RemoteServerInfo | null = null;
+
+  @property({ type: Number })
+  connectedCount = 0;
+
+  @property({ type: Number })
+  focusIdx: 0 | 1 = 1;
+
+  static styles = [
+    shadowResetStyles,
+    css`
+      :host {
+        display: block;
+      }
+
+      /* FR-4.2 Centered Minimal QR Remote Modal */
+      .qr-modal {
+        position: fixed;
+        top: 50%;
+        left: 50%;
+        z-index: 30;
+        width: min(368px, calc(100vw - 48px));
+        padding: 30px 28px 26px;
+        border-radius: 28px;
+        background: rgba(20, 20, 24, 0.94);
+        border: 1px solid rgba(255, 255, 255, 0.11);
+        backdrop-filter: blur(40px);
+        -webkit-backdrop-filter: blur(40px);
+        box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.08),
+          0 36px 96px rgba(0, 0, 0, 0.78);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+        opacity: 0;
+        pointer-events: none;
+        transform: translate(-50%, -48%) scale(0.96);
+        transition:
+          opacity 220ms ease,
+          transform 280ms var(--ease-out);
+      }
+
+      .qr-modal.is-open {
+        opacity: 1;
+        pointer-events: auto;
+        transform: translate(-50%, -50%) scale(1);
+      }
+
+      .qr-status {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--text-2);
+        margin-bottom: 10px;
+      }
+
+      .qr-status-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: rgba(255, 255, 255, 0.28);
+        transition: background 200ms ease;
+      }
+
+      .qr-status.is-online {
+        color: var(--text-1);
+      }
+
+      .qr-status.is-online .qr-status-dot {
+        background: var(--live-green, #32d74b);
+      }
+
+      .qr-title {
+        font-size: 21px;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+        color: var(--text-1);
+      }
+
+      .qr-desc {
+        margin-top: 6px;
+        font-size: 13px;
+        color: var(--text-2);
+        line-height: 1.45;
+      }
+
+      .qr-box {
+        margin-top: 22px;
+        width: 204px;
+        height: 204px;
+        padding: 14px;
+        border-radius: 22px;
+        background: #ffffff;
+        box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+      }
+
+      .qr-box svg {
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+
+      .qr-placeholder {
+        font-size: 12px;
+        color: #55555e;
+      }
+
+      .qr-address {
+        margin-top: 16px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 12px;
+        color: var(--text-3);
+        letter-spacing: 0.02em;
+      }
+
+      .qr-address strong {
+        color: var(--text-2);
+        font-weight: 500;
+      }
+
+      .qr-actions {
+        width: 100%;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+        margin-top: 22px;
+      }
+
+      .dialog-btn {
+        height: 44px;
+        border-radius: 14px;
+        border: 1px solid var(--hairline);
+        background: rgba(255, 255, 255, 0.055);
+        color: var(--text-1);
+        font-family: inherit;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: var(--cursor-pointer, pointer);
+        outline: none;
+        transition:
+          transform 200ms var(--ease-out),
+          background 160ms ease,
+          color 160ms ease,
+          border-color 160ms ease;
+      }
+
+      .dialog-btn:hover {
+        background: rgba(255, 255, 255, 0.1);
+      }
+
+      .dialog-btn.is-focused {
+        transform: scale(1.03);
+        background: #f5f5f7;
+        border-color: #f5f5f7;
+        color: #08080a;
+      }
+    `,
+  ];
+
+  private handleHover(idx: 0 | 1): void {
+    this.dispatchEvent(
+      new CustomEvent("remote-focus-change", { detail: { idx }, bubbles: true, composed: true }),
+    );
+  }
+
+  private handleRegenerate(e: Event): void {
+    e.stopPropagation();
+    (e.currentTarget as HTMLElement | null)?.blur();
+    this.dispatchEvent(new CustomEvent("remote-regenerate", { bubbles: true, composed: true }));
+  }
+
+  private handleClose(e: Event): void {
+    e.stopPropagation();
+    (e.currentTarget as HTMLElement | null)?.blur();
+    this.dispatchEvent(new CustomEvent("remote-close", { bubbles: true, composed: true }));
+  }
+
+  render() {
+    const count = this.connectedCount;
+    const online = count > 0;
+    const statusText = online ? `เชื่อมต่อแล้ว ${count} เครื่อง` : "รอการเชื่อมต่อ";
+
+    return html`
+      <div
+        class="qr-modal ${this.open ? "is-open" : ""}"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Mobile Remote"
+        @click=${(e: Event) => e.stopPropagation()}
+      >
+        <div class="qr-status ${online ? "is-online" : ""}">
+          <span class="qr-status-dot"></span>
+          <span>${statusText}</span>
+        </div>
+
+        <h2 class="qr-title">รีโมทบนมือถือ</h2>
+        <p class="qr-desc">สแกนด้วยกล้องสมาร์ทโฟนในวง Wi-Fi เดียวกัน</p>
+
+        <div class="qr-box">
+          ${this.info?.qrSvg
+            ? unsafeSVG(this.info.qrSvg)
+            : html`<span class="qr-placeholder">กำลังเตรียม QR...</span>`}
+        </div>
+
+        <div class="qr-address">
+          ${this.info
+            ? html`<strong>${this.info.ip}:${this.info.port}</strong> · <span>${this.info.token}</span>`
+            : html`<span>กำลังเริ่มต้นเซิร์ฟเวอร์...</span>`}
+        </div>
+
+        <div class="qr-actions">
+          <button
+            class="dialog-btn ${this.focusIdx === 0 ? "is-focused" : ""}"
+            type="button"
+            tabindex="-1"
+            @mouseenter=${() => this.handleHover(0)}
+            @click=${this.handleRegenerate}
+          >
+            รีเซ็ตรหัส
+          </button>
+          <button
+            class="dialog-btn ${this.focusIdx === 1 ? "is-focused" : ""}"
+            type="button"
+            tabindex="-1"
+            @mouseenter=${() => this.handleHover(1)}
+            @click=${this.handleClose}
+          >
+            เสร็จสิ้น
+          </button>
+        </div>
+      </div>
+    `;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "remote-sheet": RemoteSheet;
+  }
+}

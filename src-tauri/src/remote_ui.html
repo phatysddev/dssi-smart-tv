@@ -1,0 +1,835 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>DSSI Remote</title>
+  <style>
+    :root {
+      --bg: #09090b;
+      --surface-1: #121215;
+      --surface-2: #18181c;
+      --surface-press: #232329;
+      --border: rgba(255, 255, 255, 0.075);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --specular: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+      --text-1: #f4f4f6;
+      --text-2: rgba(244, 244, 246, 0.52);
+      --text-3: rgba(244, 244, 246, 0.28);
+      --dot-live: #32d74b;
+      --dot-idle: rgba(244, 244, 246, 0.3);
+      --dot-err: #ff453a;
+      --ease: cubic-bezier(0.2, 0.9, 0.2, 1);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-tap-highlight-color: transparent;
+      touch-action: manipulation;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      height: 100dvh;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text-1);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Noto Sans Thai", system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+
+    .remote {
+      width: 100%;
+      max-width: 392px;
+      height: 100%;
+      margin: 0 auto;
+      padding: clamp(16px, 3vh, 26px) 20px clamp(18px, 3.2vh, 28px);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    /* 1. Minimal Status Header */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 32px;
+      padding: 0 2px;
+    }
+
+    .identity {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+
+    .conn-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--dot-idle);
+      flex-shrink: 0;
+      transition: background 240ms ease;
+    }
+
+    .conn-dot.is-live {
+      background: var(--dot-live);
+    }
+
+    .conn-dot.is-rejected {
+      background: var(--dot-err);
+    }
+
+    .title-group {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 7px;
+      font-size: 13px;
+      letter-spacing: -0.01em;
+    }
+
+    .device-name {
+      font-weight: 600;
+      color: var(--text-1);
+      letter-spacing: 0.06em;
+      font-size: 12px;
+    }
+
+    .sep {
+      color: var(--text-3);
+    }
+
+    .now-context {
+      color: var(--text-2);
+      font-weight: 400;
+      font-size: 13px;
+    }
+
+    .vol-readout {
+      font-size: 12px;
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-2);
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--surface-1);
+      border: 1px solid var(--border);
+      cursor: pointer;
+      transition: color 160ms ease, border-color 160ms ease;
+    }
+
+    .vol-readout.is-muted {
+      color: var(--text-1);
+      border-color: var(--border-strong);
+    }
+
+    /* 2. Unified Tactile Trackpad + Edge D-Pad (Tap OR Swipe) */
+    .trackpad {
+      position: relative;
+      flex: 1;
+      min-height: 210px;
+      border-radius: 32px;
+      background: var(--surface-1);
+      border: 1px solid var(--border);
+      box-shadow: var(--specular);
+      overflow: hidden;
+      touch-action: none;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: border-color 200ms ease, background 200ms ease;
+    }
+
+    /* Subtle directional edge glow when swiping/tapping */
+    .pad-glow {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 220ms ease;
+    }
+
+    .trackpad[data-flash="up"] .pad-glow {
+      opacity: 1;
+      background: radial-gradient(65% 38% at 50% 0%, rgba(255, 255, 255, 0.1), transparent 75%);
+    }
+    .trackpad[data-flash="down"] .pad-glow {
+      opacity: 1;
+      background: radial-gradient(65% 38% at 50% 100%, rgba(255, 255, 255, 0.1), transparent 75%);
+    }
+    .trackpad[data-flash="left"] .pad-glow {
+      opacity: 1;
+      background: radial-gradient(38% 65% at 0% 50%, rgba(255, 255, 255, 0.1), transparent 75%);
+    }
+    .trackpad[data-flash="right"] .pad-glow {
+      opacity: 1;
+      background: radial-gradient(38% 65% at 100% 50%, rgba(255, 255, 255, 0.1), transparent 75%);
+    }
+
+    /* Center Tactile Disc */
+    .pad-center {
+      width: 78px;
+      height: 78px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      box-shadow: var(--specular);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      transition: transform 140ms var(--ease), background 140ms ease, border-color 140ms ease;
+    }
+
+    .pad-center-dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.24);
+      transition: background 140ms ease, transform 140ms var(--ease);
+    }
+
+    .trackpad[data-flash="select"] .pad-center {
+      transform: scale(0.93);
+      background: rgba(255, 255, 255, 0.11);
+      border-color: rgba(255, 255, 255, 0.28);
+    }
+
+    .trackpad[data-flash="select"] .pad-center-dot {
+      background: #ffffff;
+      transform: scale(1.3);
+    }
+
+    /* Etched Directional Markers */
+    .edge-mark {
+      position: absolute;
+      color: var(--text-3);
+      pointer-events: none;
+      transition: color 140ms ease, transform 140ms var(--ease);
+    }
+
+    .edge-up { top: 18px; left: 50%; transform: translateX(-50%); }
+    .edge-down { bottom: 18px; left: 50%; transform: translateX(-50%); }
+    .edge-left { left: 18px; top: 50%; transform: translateY(-50%); }
+    .edge-right { right: 18px; top: 50%; transform: translateY(-50%); }
+
+    .trackpad[data-flash="up"] .edge-up { color: var(--text-1); transform: translateX(-50%) translateY(-2px); }
+    .trackpad[data-flash="down"] .edge-down { color: var(--text-1); transform: translateX(-50%) translateY(2px); }
+    .trackpad[data-flash="left"] .edge-left { color: var(--text-1); transform: translateY(-50%) translateX(-2px); }
+    .trackpad[data-flash="right"] .edge-right { color: var(--text-1); transform: translateY(-50%) translateX(2px); }
+
+    .pad-caption {
+      position: absolute;
+      bottom: 44px;
+      font-size: 11px;
+      letter-spacing: 0.02em;
+      color: rgba(244, 244, 246, 0.18);
+      pointer-events: none;
+    }
+
+    /* 3. Tactile Hardware Button Cluster */
+    .cluster {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .row-3 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+    }
+
+    .key-btn {
+      height: 54px;
+      border-radius: 18px;
+      border: 1px solid var(--border);
+      background: var(--surface-1);
+      box-shadow: var(--specular);
+      color: var(--text-1);
+      font-family: inherit;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      outline: none;
+      transition: transform 120ms var(--ease), background 120ms ease, border-color 120ms ease;
+    }
+
+    .key-btn.is-primary {
+      background: var(--surface-2);
+      border-color: rgba(255, 255, 255, 0.11);
+    }
+
+    .key-btn:active,
+    .key-btn.is-active-mute {
+      background: var(--surface-press);
+    }
+
+    .key-btn:active {
+      transform: scale(0.95);
+      border-color: var(--border-strong);
+    }
+
+    .key-btn.is-active-mute {
+      border-color: var(--border-strong);
+    }
+
+    /* Unified Volume Capsule */
+    .vol-capsule {
+      display: grid;
+      grid-template-columns: 1fr 1px 72px 1px 1fr;
+      align-items: center;
+      height: 54px;
+      border-radius: 18px;
+      background: var(--surface-1);
+      border: 1px solid var(--border);
+      box-shadow: var(--specular);
+      overflow: hidden;
+    }
+
+    .vol-divider {
+      height: 22px;
+      background: var(--border);
+    }
+
+    .vol-seg {
+      height: 100%;
+      border: none;
+      background: transparent;
+      color: var(--text-1);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      outline: none;
+      transition: background 120ms ease, color 120ms ease;
+    }
+
+    .vol-seg:active {
+      background: var(--surface-press);
+    }
+
+    .vol-seg.mute-seg {
+      color: var(--text-2);
+    }
+
+    .vol-seg.mute-seg.is-muted {
+      color: var(--text-1);
+      background: rgba(255, 255, 255, 0.06);
+    }
+
+    /* 4. Quiet App Switcher Row */
+    .launch-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      padding-top: 2px;
+    }
+
+    .app-pill {
+      height: 44px;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text-2);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      letter-spacing: -0.01em;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      cursor: pointer;
+      outline: none;
+      transition: transform 120ms var(--ease), background 150ms ease, color 150ms ease, border-color 150ms ease;
+    }
+
+    .app-pill:active {
+      transform: scale(0.96);
+      background: var(--surface-2);
+      color: var(--text-1);
+    }
+
+    .app-pill.is-running {
+      background: var(--surface-1);
+      color: var(--text-1);
+      border-color: var(--border-strong);
+    }
+
+    .app-indicator {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: currentColor;
+      opacity: 0.45;
+    }
+
+    .app-pill.is-running .app-indicator {
+      background: #ffffff;
+      opacity: 1;
+    }
+
+    /* Subtle Notice Banner (token reset / reconnect) */
+    .notice {
+      position: fixed;
+      bottom: 82px;
+      left: 50%;
+      transform: translateX(-50%) translateY(6px);
+      padding: 7px 14px;
+      border-radius: 999px;
+      background: rgba(24, 24, 28, 0.95);
+      border: 1px solid var(--border-strong);
+      color: var(--text-1);
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 160ms ease, transform 180ms var(--ease);
+    }
+
+    .notice.is-visible {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+  </style>
+</head>
+<body>
+  <div class="remote">
+    <!-- Minimal Header -->
+    <header class="topbar">
+      <div class="identity">
+        <span class="conn-dot" id="connDot"></span>
+        <div class="title-group">
+          <span class="device-name">DSSI TV</span>
+          <span class="sep">·</span>
+          <span class="now-context" id="nowContext">กำลังเชื่อมต่อ</span>
+        </div>
+      </div>
+      <div class="vol-readout" id="volReadout">--%</div>
+    </header>
+
+    <!-- Unified Touch + Edge D-Pad Surface -->
+    <main class="trackpad" id="trackpad" aria-label="Navigation Pad">
+      <div class="pad-glow"></div>
+
+      <svg class="edge-mark edge-up" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="17 14 12 9 7 14"></polyline>
+      </svg>
+      <svg class="edge-mark edge-down" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="7 10 12 15 17 10"></polyline>
+      </svg>
+      <svg class="edge-mark edge-left" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="14 17 9 12 14 7"></polyline>
+      </svg>
+      <svg class="edge-mark edge-right" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="10 7 15 12 10 17"></polyline>
+      </svg>
+
+      <div class="pad-center">
+        <div class="pad-center-dot"></div>
+      </div>
+
+      <span class="pad-caption">ปัดหรือแตะเพื่อควบคุม</span>
+    </main>
+
+    <!-- Hardware Control Cluster -->
+    <section class="cluster">
+      <div class="row-3">
+        <button class="key-btn" data-nav="back" type="button" aria-label="ย้อนกลับ">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="15 18 9 12 15 6"></polyline>
+          </svg>
+        </button>
+
+        <button class="key-btn is-primary" data-nav="home" type="button" aria-label="หน้าหลัก">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="13" rx="2.5"></rect>
+            <line x1="8" y1="20" x2="16" y2="20"></line>
+          </svg>
+        </button>
+
+        <button class="key-btn" data-nav="play_pause" type="button" aria-label="เล่นหรือหยุด">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="6 5 14 12 6 19 6 5"></polygon>
+            <line x1="18" y1="5" x2="18" y2="19"></line>
+          </svg>
+        </button>
+      </div>
+
+      <!-- Volume Capsule: [ - | Mute | + ] -->
+      <div class="vol-capsule">
+        <button class="vol-seg" id="btnVolDown" type="button" aria-label="ลดเสียง">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <line x1="6" y1="12" x2="18" y2="12"></line>
+          </svg>
+        </button>
+        <div class="vol-divider"></div>
+        <button class="vol-seg mute-seg" id="btnMute" type="button" aria-label="ปิดหรือเปิดเสียง">
+          <svg id="muteIcon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+          </svg>
+        </button>
+        <div class="vol-divider"></div>
+        <button class="vol-seg" id="btnVolUp" type="button" aria-label="เพิ่มเสียง">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <line x1="12" y1="6" x2="12" y2="18"></line>
+            <line x1="6" y1="12" x2="18" y2="12"></line>
+          </svg>
+        </button>
+      </div>
+
+      <!-- Minimal App Switcher -->
+      <div class="launch-row">
+        <button class="app-pill" id="pillYoutube" data-launch="youtube" type="button">
+          <span class="app-indicator"></span>
+          <span>YouTube</span>
+        </button>
+        <button class="app-pill" id="pillNetflix" data-launch="netflix" type="button">
+          <span class="app-indicator"></span>
+          <span>Netflix</span>
+        </button>
+      </div>
+    </section>
+  </div>
+
+  <div class="notice" id="notice"></div>
+
+  <script>
+    (() => {
+      const params = new URLSearchParams(window.location.search);
+      const sessionToken = (params.get("t") || "").trim();
+
+      const state = {
+        connected: false,
+        rejected: false,
+        activeApp: null,
+        volume: null,
+        muted: false,
+      };
+
+      const connDot = document.getElementById("connDot");
+      const nowContext = document.getElementById("nowContext");
+      const volReadout = document.getElementById("volReadout");
+      const trackpad = document.getElementById("trackpad");
+      const btnVolDown = document.getElementById("btnVolDown");
+      const btnVolUp = document.getElementById("btnVolUp");
+      const btnMute = document.getElementById("btnMute");
+      const muteIcon = document.getElementById("muteIcon");
+      const pillYoutube = document.getElementById("pillYoutube");
+      const pillNetflix = document.getElementById("pillNetflix");
+      const notice = document.getElementById("notice");
+
+      let ws = null;
+      let reconnectTimer = null;
+      let noticeTimer = null;
+
+      function showNotice(msg, durationMs = 1800) {
+        notice.textContent = msg;
+        notice.classList.add("is-visible");
+        clearTimeout(noticeTimer);
+        noticeTimer = setTimeout(() => notice.classList.remove("is-visible"), durationMs);
+      }
+
+      function haptic(ms = 10) {
+        try {
+          if (navigator.vibrate) navigator.vibrate(ms);
+        } catch {}
+      }
+
+      function render() {
+        connDot.classList.toggle("is-live", state.connected && !state.rejected);
+        connDot.classList.toggle("is-rejected", state.rejected);
+
+        if (state.rejected) {
+          nowContext.textContent = "เซสชันหมดอายุ";
+        } else if (!state.connected) {
+          nowContext.textContent = "กำลังเชื่อมต่อ";
+        } else if (state.activeApp === "youtube") {
+          nowContext.textContent = "YouTube";
+        } else if (state.activeApp === "netflix") {
+          nowContext.textContent = "Netflix";
+        } else {
+          nowContext.textContent = "หน้าหลัก";
+        }
+
+        if (state.muted) {
+          volReadout.textContent = "ปิดเสียง";
+        } else if (typeof state.volume === "number") {
+          volReadout.textContent = `${state.volume}%`;
+        } else {
+          volReadout.textContent = "--%";
+        }
+
+        volReadout.classList.toggle("is-muted", state.muted);
+        btnMute.classList.toggle("is-muted", state.muted);
+
+        muteIcon.innerHTML =
+          state.muted || state.volume === 0
+            ? `<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+               <line x1="22" y1="9" x2="16" y2="15"></line>
+               <line x1="16" y1="9" x2="22" y2="15"></line>`
+            : `<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+               <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>`;
+
+        pillYoutube.classList.toggle("is-running", state.activeApp === "youtube");
+        pillNetflix.classList.toggle("is-running", state.activeApp === "netflix");
+      }
+
+      function scheduleReconnect() {
+        if (state.rejected || reconnectTimer !== null) return;
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = null;
+          connect();
+        }, 1600);
+      }
+
+      function connect() {
+        if (state.rejected) return;
+        if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+          return;
+        }
+
+        const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
+        const wsUrl = `${wsProto}//${window.location.host}/ws?t=${encodeURIComponent(sessionToken)}`;
+
+        let socket;
+        try {
+          socket = new WebSocket(wsUrl);
+        } catch {
+          state.connected = false;
+          render();
+          scheduleReconnect();
+          return;
+        }
+
+        ws = socket;
+
+        socket.addEventListener("message", (event) => {
+          let msg;
+          try {
+            msg = JSON.parse(event.data);
+          } catch {
+            return;
+          }
+
+          if (msg.type === "token_rejected") {
+            state.connected = false;
+            state.rejected = true;
+            if (reconnectTimer !== null) {
+              clearTimeout(reconnectTimer);
+              reconnectTimer = null;
+            }
+            render();
+            showNotice("เซสชันหมดอายุ กรุณาสแกน QR ใหม่บนทีวี", 3600);
+            try { socket.close(); } catch {}
+            return;
+          }
+
+          if (msg.type === "state") {
+            state.connected = true;
+            state.rejected = false;
+            state.activeApp = msg.activeApp ?? null;
+            if (typeof msg.volume === "number") state.volume = msg.volume;
+            if (typeof msg.muted === "boolean") state.muted = msg.muted;
+            render();
+          }
+        });
+
+        socket.addEventListener("close", () => {
+          if (ws === socket) ws = null;
+          state.connected = false;
+          render();
+          if (!state.rejected) {
+            scheduleReconnect();
+          }
+        });
+
+        socket.addEventListener("error", () => {
+          // Close event will follow and trigger auto-reconnect
+        });
+      }
+
+      function sendCommand(payload) {
+        if (state.rejected) {
+          showNotice("เซสชันหมดอายุ กรุณาสแกน QR ใหม่บนทีวี", 2400);
+          return false;
+        }
+        if (!ws || ws.readyState !== WebSocket.OPEN) {
+          showNotice("กำลังเชื่อมต่อกับทีวี...");
+          connect();
+          return false;
+        }
+        try {
+          ws.send(JSON.stringify(payload));
+          return true;
+        } catch {
+          return false;
+        }
+      }
+
+      // Flash directional feedback on pad
+      let flashTimer = null;
+      function flashPad(dir) {
+        trackpad.setAttribute("data-flash", dir);
+        clearTimeout(flashTimer);
+        flashTimer = setTimeout(() => trackpad.removeAttribute("data-flash"), 190);
+      }
+
+      function emitNav(key) {
+        if (state.rejected) {
+          showNotice("เซสชันหมดอายุ กรุณาสแกน QR ใหม่บนทีวี", 2400);
+          return;
+        }
+        haptic(10);
+        if (["up", "down", "left", "right", "select"].includes(key)) {
+          flashPad(key);
+        }
+        sendCommand({ type: "nav", key });
+      }
+
+      // Unified Trackpad: Swipe anywhere OR tap directional edges / center OK
+      let ptrId = null;
+      let startX = 0;
+      let startY = 0;
+
+      trackpad.addEventListener("pointerdown", (e) => {
+        ptrId = e.pointerId;
+        startX = e.clientX;
+        startY = e.clientY;
+        trackpad.setPointerCapture(e.pointerId);
+      });
+
+      trackpad.addEventListener("pointerup", (e) => {
+        if (e.pointerId !== ptrId) return;
+        ptrId = null;
+
+        const dx = e.clientX - startX;
+        const dy = e.clientY - startY;
+        const dist = Math.hypot(dx, dy);
+
+        // Swipe gesture
+        if (dist >= 24) {
+          if (Math.abs(dx) > Math.abs(dy)) {
+            emitNav(dx > 0 ? "right" : "left");
+          } else {
+            emitNav(dy > 0 ? "down" : "up");
+          }
+          return;
+        }
+
+        // Tap gesture: check if center circle or outer directional quadrant
+        const rect = trackpad.getBoundingClientRect();
+        const relX = (e.clientX - (rect.left + rect.width / 2)) / (rect.width / 2);
+        const relY = (e.clientY - (rect.top + rect.height / 2)) / (rect.height / 2);
+
+        if (Math.hypot(relX, relY) < 0.42) {
+          emitNav("select");
+        } else if (Math.abs(relX) > Math.abs(relY)) {
+          emitNav(relX > 0 ? "right" : "left");
+        } else {
+          emitNav(relY > 0 ? "down" : "up");
+        }
+      });
+
+      trackpad.addEventListener("pointercancel", () => {
+        ptrId = null;
+      });
+
+      // Cluster buttons
+      document.querySelectorAll("[data-nav]").forEach((btn) => {
+        btn.addEventListener("click", () => emitNav(btn.getAttribute("data-nav")));
+      });
+
+      // Volume with press-and-hold repeat
+      function stepVolume(delta) {
+        if (state.rejected) {
+          showNotice("เซสชันหมดอายุ กรุณาสแกน QR ใหม่บนทีวี", 2400);
+          return;
+        }
+        haptic(8);
+        sendCommand({ type: "volume", delta });
+      }
+
+      function bindHoldButton(el, fn) {
+        let holdTimer = null;
+        let repeatInterval = null;
+        const clear = () => {
+          clearTimeout(holdTimer);
+          clearInterval(repeatInterval);
+        };
+        el.addEventListener("pointerdown", (e) => {
+          e.preventDefault();
+          fn();
+          holdTimer = setTimeout(() => {
+            repeatInterval = setInterval(fn, 110);
+          }, 340);
+        });
+        el.addEventListener("pointerup", clear);
+        el.addEventListener("pointerleave", clear);
+        el.addEventListener("pointercancel", clear);
+      }
+
+      bindHoldButton(btnVolDown, () => stepVolume(-5));
+      bindHoldButton(btnVolUp, () => stepVolume(5));
+
+      btnMute.addEventListener("click", () => {
+        if (state.rejected) {
+          showNotice("เซสชันหมดอายุ กรุณาสแกน QR ใหม่บนทีวี", 2400);
+          return;
+        }
+        haptic(12);
+        sendCommand({ type: "mute_toggle" });
+      });
+
+      volReadout.addEventListener("click", () => btnMute.click());
+
+      document.querySelectorAll("[data-launch]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          if (state.rejected) {
+            showNotice("เซสชันหมดอายุ กรุณาสแกน QR ใหม่บนทีวี", 2400);
+            return;
+          }
+          const appId = btn.getAttribute("data-launch");
+          haptic(14);
+          sendCommand({ type: "launch", appId });
+        });
+      });
+
+      // Reconnect immediately when mobile browser wakes from screen sleep
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible" && !state.rejected) {
+          if (!ws || ws.readyState === WebSocket.CLOSED) {
+            if (reconnectTimer !== null) {
+              clearTimeout(reconnectTimer);
+              reconnectTimer = null;
+            }
+            connect();
+          }
+        }
+      });
+
+      window.addEventListener("online", () => {
+        if (!state.rejected && (!ws || ws.readyState === WebSocket.CLOSED)) {
+          connect();
+        }
+      });
+
+      render();
+      connect();
+    })();
+  </script>
+</body>
+</html>

@@ -171,6 +171,7 @@ impl AppLauncher {
                 active_app: Some(app.as_id().to_string()),
             },
         );
+        notify_remote_state(app_handle);
 
         // Background watcher: waits on the child process to prevent zombies and detect external exits (e.g., Alt+F4).
         let inner = Arc::clone(&self.inner);
@@ -198,6 +199,7 @@ impl AppLauncher {
                     APP_STATE_CHANGED_EVENT,
                     AppStateChangedPayload { active_app: None },
                 );
+                notify_remote_state(&handle);
                 focus_main_window(&handle, &inner);
             }
         });
@@ -215,6 +217,7 @@ impl AppLauncher {
                 APP_STATE_CHANGED_EVENT,
                 AppStateChangedPayload { active_app: None },
             );
+            notify_remote_state(app_handle);
         }
         focus_main_window(app_handle, &self.inner);
         Ok(())
@@ -303,6 +306,12 @@ impl AppLauncher {
             guard.active = None;
         }
         true
+    }
+}
+
+fn notify_remote_state(app_handle: &AppHandle) {
+    if let Some(remote) = app_handle.try_state::<crate::remote_server::RemoteServer>() {
+        remote.notify_state_changed();
     }
 }
 

@@ -9,6 +9,7 @@
   --text-3: rgba(245, 245, 247, 0.34);
   --ambient-rgb: 255, 0, 51;
   --ambient-alpha: 0.13;
+  --live-green: #32d74b;
   --ease-out: cubic-bezier(0.19, 1, 0.22, 1);
   --app-cursor: default;
   --cursor-pointer: pointer;

@@ -1,10 +1,13 @@
 mod app_launcher;
 mod audio;
 mod inhibitor;
+mod remote_server;
 
 use app_launcher::AppLauncher;
 use audio::AudioStatus;
 use inhibitor::InhibitorGuard;
+use remote_server::{RemoteServer, RemoteServerInfo, TauriRemoteBridge};
+use std::sync::Arc;
 use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
@@ -33,13 +36,21 @@ fn get_audio_status() -> Result<AudioStatus, String> {
 }
 
 #[tauri::command]
-fn set_volume(volume: u8) -> Result<(), String> {
-    audio::set_volume(volume)
+fn set_volume(app: AppHandle, volume: u8) -> Result<(), String> {
+    audio::set_volume(volume)?;
+    if let Some(remote) = app.try_state::<RemoteServer>() {
+        remote.notify_state_changed();
+    }
+    Ok(())
 }
 
 #[tauri::command]
-fn set_mute(muted: bool) -> Result<(), String> {
-    audio::set_mute(muted)
+fn set_mute(app: AppHandle, muted: bool) -> Result<(), String> {
+    audio::set_mute(muted)?;
+    if let Some(remote) = app.try_state::<RemoteServer>() {
+        remote.notify_state_changed();
+    }
+    Ok(())
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -48,18 +59,32 @@ fn set_audio_sink(sink_id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn quit_launcher(
-    app: AppHandle,
-    launcher: State<'_, AppLauncher>,
-    inhibitor: State<'_, InhibitorGuard>,
-) -> Result<(), String> {
-    launcher.shutdown();
-    inhibitor.stop();
+fn get_remote_info(app: AppHandle) -> Result<RemoteServerInfo, String> {
+    let remote = app
+        .try_state::<RemoteServer>()
+        .ok_or_else(|| "เซิร์ฟเวอร์รีโมทมือถือยังไม่พร้อมใช้งาน".to_string())?;
+    remote.info()
+}
+
+#[tauri::command]
+fn regenerate_remote_token(app: AppHandle) -> Result<RemoteServerInfo, String> {
+    let remote = app
+        .try_state::<RemoteServer>()
+        .ok_or_else(|| "เซิร์ฟเวอร์รีโมทมือถือยังไม่พร้อมใช้งาน".to_string())?;
+    remote.regenerate_token()
+}
+
+#[tauri::command]
+fn quit_launcher(app: AppHandle) -> Result<(), String> {
+    cleanup_all(&app);
     app.exit(0);
     Ok(())
 }
 
 fn cleanup_all(app: &AppHandle) {
+    if let Some(remote) = app.try_state::<RemoteServer>() {
+        remote.shutdown();
+    }
     if let Some(launcher) = app.try_state::<AppLauncher>() {
         launcher.shutdown();
     }
@@ -89,7 +114,7 @@ pub fn run() {
         )
         .setup(|app| {
             // FR-2.5: Register ONLY F12 and Alt+Home as global shortcuts.
-            // NEVER register Escape or single-letter keys globally.
+            // NEVER register Escape or single-letter keys (R, Q) globally.
             let shortcuts = [
                 ("F12", Shortcut::new(None, Code::F12)),
                 ("Alt+Home", Shortcut::new(Some(Modifiers::ALT), Code::Home)),
@@ -103,6 +128,18 @@ pub fn run() {
                             "[shortcut] Warning: failed to register global shortcut {label}: {err}"
                         );
                     }
+                }
+            }
+
+            // FR-4.1: Start Embedded Local LAN Remote Server (HTTP + WebSocket + Offline QR).
+            let launcher_state = app.state::<AppLauncher>().inner().clone();
+            let bridge = Arc::new(TauriRemoteBridge::new(app.handle().clone(), launcher_state));
+            match RemoteServer::start(bridge) {
+                Ok(server) => {
+                    app.manage(server);
+                }
+                Err(err) => {
+                    eprintln!("[remote] Warning: failed to start embedded remote server: {err}");
                 }
             }
 
@@ -121,6 +158,8 @@ pub fn run() {
             set_volume,
             set_mute,
             set_audio_sink,
+            get_remote_info,
+            regenerate_remote_token,
             quit_launcher
         ])
         .build(tauri::generate_context!())

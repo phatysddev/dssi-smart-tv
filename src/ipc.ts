@@ -4,6 +4,16 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 
 export type AppId = "youtube" | "netflix";
 
+export type RemoteAction =
+  | "up"
+  | "down"
+  | "left"
+  | "right"
+  | "select"
+  | "back"
+  | "home"
+  | "play_pause";
+
 export interface AudioSink {
   id: string;
   name: string;
@@ -17,11 +27,31 @@ export interface AudioStatus {
   sinks: AudioSink[];
 }
 
+export interface RemoteServerInfo {
+  url: string;
+  qrSvg: string;
+  ip: string;
+  port: number;
+  token: string;
+  connectedCount: number;
+}
+
 export interface AppStateChangedPayload {
   activeApp: AppId | null;
 }
 
+export interface RemoteClientsChangedPayload {
+  connectedCount: number;
+}
+
+export interface RemoteCommandPayload {
+  action: RemoteAction;
+}
+
 export const APP_STATE_CHANGED_EVENT = "app-state-changed";
+export const REMOTE_CLIENTS_CHANGED_EVENT = "remote-clients-changed";
+export const REMOTE_COMMAND_EVENT = "remote-command";
+export const AUDIO_STATE_CHANGED_EVENT = "audio-state-changed";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -59,6 +89,14 @@ export async function setAudioSink(sinkId: string): Promise<void> {
   await invoke<void>("set_audio_sink", { sinkId });
 }
 
+export async function getRemoteInfo(): Promise<RemoteServerInfo> {
+  return invoke<RemoteServerInfo>("get_remote_info");
+}
+
+export async function regenerateRemoteToken(): Promise<RemoteServerInfo> {
+  return invoke<RemoteServerInfo>("regenerate_remote_token");
+}
+
 export async function quitLauncher(): Promise<void> {
   await invoke<void>("quit_launcher");
 }
@@ -81,6 +119,39 @@ export async function onAppStateChanged(
     return () => {};
   }
   return listen<AppStateChangedPayload>(APP_STATE_CHANGED_EVENT, (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function onRemoteClientsChanged(
+  handler: (payload: RemoteClientsChangedPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<RemoteClientsChangedPayload>(REMOTE_CLIENTS_CHANGED_EVENT, (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function onRemoteCommand(
+  handler: (payload: RemoteCommandPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<RemoteCommandPayload>(REMOTE_COMMAND_EVENT, (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function onAudioStateChanged(
+  handler: (payload: AudioStatus) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<AudioStatus>(AUDIO_STATE_CHANGED_EVENT, (event) => {
     handler(event.payload);
   });
 }

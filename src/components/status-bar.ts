@@ -1,4 +1,4 @@
-import { LitElement, css, html } from "lit";
+import { LitElement, css, html, nothing } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 import type { AudioStatus } from "../ipc.ts";
 import { shadowResetStyles } from "../styles/shared.ts";
@@ -7,6 +7,12 @@ import { shadowResetStyles } from "../styles/shared.ts";
 export class StatusBar extends LitElement {
   @property({ type: Object })
   audio: AudioStatus = { volume: 70, muted: false, sinks: [] };
+
+  @property({ type: Boolean })
+  remoteFocused = false;
+
+  @property({ type: Number })
+  remoteConnectedCount = 0;
 
   @property({ type: Boolean })
   audioFocused = false;
@@ -33,6 +39,7 @@ export class StatusBar extends LitElement {
         display: flex;
         align-items: center;
         justify-content: space-between;
+        gap: 16px;
       }
 
       .wordmark {
@@ -46,13 +53,13 @@ export class StatusBar extends LitElement {
       .topbar-right {
         display: flex;
         align-items: center;
-        gap: 14px;
+        gap: 12px;
       }
 
       .pill-btn {
         display: inline-flex;
         align-items: center;
-        gap: 10px;
+        gap: 9px;
         height: 44px;
         padding: 0 18px;
         border-radius: 999px;
@@ -86,14 +93,23 @@ export class StatusBar extends LitElement {
         box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
       }
 
-      .pill-btn .sink-short {
+      .pill-btn .sub-label {
         color: var(--text-2);
         font-weight: 400;
+        font-variant-numeric: tabular-nums;
         transition: color 180ms ease;
       }
 
-      .pill-btn.is-focused .sink-short {
+      .pill-btn.is-focused .sub-label {
         color: rgba(8, 8, 10, 0.62);
+      }
+
+      .live-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--live-green, #32d74b);
+        display: inline-block;
       }
 
       .icon-btn {
@@ -106,7 +122,7 @@ export class StatusBar extends LitElement {
         display: flex;
         align-items: baseline;
         gap: 10px;
-        margin-left: 10px;
+        margin-left: 8px;
         padding-left: 18px;
         border-left: 1px solid var(--hairline);
       }
@@ -166,7 +182,7 @@ export class StatusBar extends LitElement {
     return active?.short ?? "Audio";
   }
 
-  private handleHover(col: 0 | 1): void {
+  private handleHover(col: 0 | 1 | 2): void {
     this.dispatchEvent(
       new CustomEvent("focus-target", {
         detail: { row: 0, col },
@@ -174,6 +190,12 @@ export class StatusBar extends LitElement {
         composed: true,
       }),
     );
+  }
+
+  private handleRemoteClick(e: Event): void {
+    e.stopPropagation();
+    (e.currentTarget as HTMLElement | null)?.blur();
+    this.dispatchEvent(new CustomEvent("open-remote", { bubbles: true, composed: true }));
   }
 
   private handleAudioClick(e: Event): void {
@@ -191,18 +213,47 @@ export class StatusBar extends LitElement {
   render() {
     const isMuted = this.audio.muted || this.audio.volume === 0;
     const volLabel = this.audio.muted ? "ปิดเสียง" : `${this.audio.volume}%`;
+    const isRemoteOnline = this.remoteConnectedCount > 0;
 
     return html`
       <header class="topbar">
         <div class="wordmark">DSSI TV</div>
 
         <div class="topbar-right">
+          <!-- FR-4.2 Mobile Remote Pill -->
+          <button
+            class="pill-btn ${this.remoteFocused ? "is-focused" : ""}"
+            type="button"
+            tabindex="-1"
+            aria-label="Mobile Remote"
+            @mouseenter=${() => this.handleHover(0)}
+            @click=${this.handleRemoteClick}
+          >
+            ${isRemoteOnline ? html`<span class="live-dot"></span>` : nothing}
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.9"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <rect x="6" y="2" width="12" height="20" rx="3"></rect>
+              <line x1="12" y1="18" x2="12.01" y2="18"></line>
+            </svg>
+            <span>รีโมท</span>
+            ${isRemoteOnline ? html`<span class="sub-label">${this.remoteConnectedCount}</span>` : nothing}
+          </button>
+
+          <!-- FR-3.2 Audio Pill -->
           <button
             class="pill-btn ${this.audioFocused ? "is-focused" : ""}"
             type="button"
             tabindex="-1"
             aria-label="Audio"
-            @mouseenter=${() => this.handleHover(0)}
+            @mouseenter=${() => this.handleHover(1)}
             @click=${this.handleAudioClick}
           >
             ${isMuted
@@ -213,7 +264,7 @@ export class StatusBar extends LitElement {
                     viewBox="0 0 24 24"
                     fill="none"
                     stroke="currentColor"
-                    stroke-width="2"
+                    stroke-width="1.9"
                     stroke-linecap="round"
                     stroke-linejoin="round"
                   >
@@ -229,7 +280,7 @@ export class StatusBar extends LitElement {
                     viewBox="0 0 24 24"
                     fill="none"
                     stroke="currentColor"
-                    stroke-width="2"
+                    stroke-width="1.9"
                     stroke-linecap="round"
                     stroke-linejoin="round"
                   >
@@ -239,15 +290,16 @@ export class StatusBar extends LitElement {
                   </svg>
                 `}
             <span>${volLabel}</span>
-            <span class="sink-short">${this.activeSinkShort}</span>
+            <span class="sub-label">${this.activeSinkShort}</span>
           </button>
 
+          <!-- FR-1.5 Exit Button -->
           <button
             class="pill-btn icon-btn ${this.exitFocused ? "is-focused" : ""}"
             type="button"
             tabindex="-1"
             aria-label="Exit"
-            @mouseenter=${() => this.handleHover(1)}
+            @mouseenter=${() => this.handleHover(2)}
             @click=${this.handleExitClick}
           >
             <svg
@@ -256,7 +308,7 @@ export class StatusBar extends LitElement {
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
-              stroke-width="2"
+              stroke-width="1.9"
               stroke-linecap="round"
               stroke-linejoin="round"
             >
