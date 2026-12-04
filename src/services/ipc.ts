@@ -5,15 +5,24 @@ import type {
   AppId,
   AppStateChangedPayload,
   AudioStatus,
+  BluetoothStatus,
+  OsdHudPayload,
+  OverlaySettingsChangedPayload,
   RemoteClientsChangedPayload,
   RemoteCommandPayload,
   RemoteServerInfo,
+  RemoteTextInputPayload,
+  WifiStatus,
 } from "../types/index.ts";
 
 export const APP_STATE_CHANGED_EVENT = "app-state-changed";
 export const REMOTE_CLIENTS_CHANGED_EVENT = "remote-clients-changed";
 export const REMOTE_COMMAND_EVENT = "remote-command";
 export const AUDIO_STATE_CHANGED_EVENT = "audio-state-changed";
+export const OSD_HUD_EVENT = "osd-hud";
+export const OVERLAY_SETTINGS_CHANGED_EVENT = "overlay-settings-changed";
+export const SETTINGS_TOGGLE_EVENT = "settings-toggle";
+export const REMOTE_TEXT_INPUT_EVENT = "remote-text-input";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -49,6 +58,65 @@ export async function setMute(muted: boolean): Promise<void> {
 
 export async function setAudioSink(sinkId: string): Promise<void> {
   await invoke<void>("set_audio_sink", { sinkId });
+}
+
+export async function setInputVolume(volume: number): Promise<void> {
+  const clamped = Math.max(0, Math.min(100, Math.round(volume)));
+  await invoke<void>("set_input_volume", { volume: clamped });
+}
+
+export async function setInputMute(muted: boolean): Promise<void> {
+  await invoke<void>("set_input_mute", { muted });
+}
+
+export async function setAudioSource(sourceId: string): Promise<void> {
+  await invoke<void>("set_audio_source", { sourceId });
+}
+
+export async function getWifiStatus(rescan = false): Promise<WifiStatus> {
+  return invoke<WifiStatus>("get_wifi_status", { rescan });
+}
+
+export async function setWifiEnabled(enabled: boolean): Promise<void> {
+  await invoke<void>("set_wifi_enabled", { enabled });
+}
+
+export async function connectWifi(ssid: string, password?: string): Promise<void> {
+  await invoke<void>("connect_wifi", { ssid, password: password ?? null });
+}
+
+export async function disconnectWifi(ssid: string): Promise<void> {
+  await invoke<void>("disconnect_wifi", { ssid });
+}
+
+export async function getBluetoothStatus(): Promise<BluetoothStatus> {
+  return invoke<BluetoothStatus>("get_bluetooth_status");
+}
+
+export async function setBluetoothPower(powered: boolean): Promise<void> {
+  await invoke<void>("set_bluetooth_power", { powered });
+}
+
+export async function scanBluetoothDevices(): Promise<BluetoothStatus> {
+  return invoke<BluetoothStatus>("scan_bluetooth_devices");
+}
+
+export async function connectBluetoothDevice(mac: string): Promise<void> {
+  await invoke<void>("connect_bluetooth_device", { mac });
+}
+
+export async function disconnectBluetoothDevice(mac: string): Promise<void> {
+  await invoke<void>("disconnect_bluetooth_device", { mac });
+}
+
+export async function closeOverlaySettings(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>("close_overlay_settings");
+}
+
+export async function toggleSettings(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>("toggle_settings");
 }
 
 export async function getRemoteInfo(): Promise<RemoteServerInfo> {
@@ -114,6 +182,48 @@ export async function onAudioStateChanged(
     return () => {};
   }
   return listen<AudioStatus>(AUDIO_STATE_CHANGED_EVENT, (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function onOsdHud(
+  handler: (payload: OsdHudPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<OsdHudPayload>(OSD_HUD_EVENT, (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function onOverlaySettingsChanged(
+  handler: (payload: OverlaySettingsChangedPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<OverlaySettingsChangedPayload>(OVERLAY_SETTINGS_CHANGED_EVENT, (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function onSettingsToggle(handler: () => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen(SETTINGS_TOGGLE_EVENT, () => {
+    handler();
+  });
+}
+
+export async function onRemoteTextInput(
+  handler: (payload: RemoteTextInputPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<RemoteTextInputPayload>(REMOTE_TEXT_INPUT_EVENT, (event) => {
     handler(event.payload);
   });
 }

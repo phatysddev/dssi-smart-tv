@@ -12,17 +12,47 @@ pub const YOUTUBE_TV_USER_AGENT: &str =
     "Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.5) AppleWebKit/537.36 (KHTML, like Gecko) 85.0.4183.93/6.5 TV Safari/537.36";
 
 const APP_DATA_DIR_NAME: &str = "smarttv-launcher";
-const PROFILE_DIR_NAME: &str = "chrome-profile";
+const CHROME_PROFILE_DIR_NAME: &str = "chrome-profile";
+const BRAVE_PROFILE_DIR_NAME: &str = "brave-profile";
 
-/// Builds the isolated Chrome command-line arguments for a given streaming app and target URL.
+/// Browser engine selected for launching a streaming app in Hybrid Browser mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowserKind {
+    Chrome,
+    Brave,
+}
+
+impl BrowserKind {
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Chrome => "Google Chrome",
+            Self::Brave => "Brave Browser",
+        }
+    }
+}
+
+/// Resolved browser engine and validated executable binary path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedBrowser {
+    pub kind: BrowserKind,
+    pub binary: PathBuf,
+}
+
+/// Builds the isolated browser command-line arguments for a given engine, streaming app, and URL.
 ///
+/// - Includes safe low-overhead kiosk flags (`--disable-sync`, `--disable-default-apps`,
+///   `--no-pings`, `--disable-breakpad`) without altering hardware video decoding or Widevine DRM.
+/// - For `BrowserKind::Chrome`: also appends `--disable-background-networking`.
+/// - For `BrowserKind::Brave`: omits `--disable-background-networking` so Brave Shields can
+///   download and update Adblock Filter Lists for YouTube automatically.
 /// - On Linux, appends `--password-store=basic` to prevent `gnome-keyring-daemon` / `gcr-prompter`
 ///   password prompts over auto-login/passwordless kiosk sessions (profile dir stays `0700`).
 /// - `StreamingApp::Youtube`: attaches Smart TV Leanback User-Agent, no CDP.
 /// - `StreamingApp::Netflix`: preserves standard Chrome UA for Widevine DRM; attaches loopback-only
 ///   `--remote-debugging-port=0` when `enable_netflix_spatial_nav` is `true`.
 /// - `StreamingApp::Music`: preserves standard Chrome UA and omits `--remote-debugging-port`.
-pub fn build_chrome_args(
+pub fn build_browser_args(
+    browser: BrowserKind,
     app: StreamingApp,
     target_url: &str,
     user_data_dir: &Path,
@@ -35,7 +65,15 @@ pub fn build_chrome_args(
         "--no-default-browser-check".to_string(),
         "--disable-session-crashed-bubble".to_string(),
         "--autoplay-policy=no-user-gesture-required".to_string(),
+        "--disable-sync".to_string(),
+        "--disable-default-apps".to_string(),
+        "--no-pings".to_string(),
+        "--disable-breakpad".to_string(),
     ];
+
+    if browser == BrowserKind::Chrome {
+        args.push("--disable-background-networking".to_string());
+    }
 
     #[cfg(target_os = "linux")]
     {
@@ -62,27 +100,35 @@ pub fn build_chrome_args(
     args
 }
 
-/// Resolves the isolated Chrome profile directory (custom override or `~/.local/share/smarttv-launcher/chrome-profile`).
-pub fn resolve_chrome_profile_dir(override_dir: Option<&Path>) -> AppResult<PathBuf> {
+/// Resolves the isolated browser profile directory (`chrome-profile` or `brave-profile` under
+/// `~/.local/share/smarttv-launcher/`, or the configured override).
+pub fn resolve_browser_profile_dir(
+    browser: BrowserKind,
+    override_dir: Option<&Path>,
+) -> AppResult<PathBuf> {
     if let Some(dir) = override_dir {
         return Ok(dir.to_path_buf());
     }
 
     let home = env::var("HOME")
         .map_err(|_| AppError::Config("ไม่พบตำแหน่งโฟลเดอร์ผู้ใช้ (HOME)".to_string()))?;
+    let profile_dir_name = match browser {
+        BrowserKind::Chrome => CHROME_PROFILE_DIR_NAME,
+        BrowserKind::Brave => BRAVE_PROFILE_DIR_NAME,
+    };
     Ok(PathBuf::from(home)
         .join(".local")
         .join("share")
         .join(APP_DATA_DIR_NAME)
-        .join(PROFILE_DIR_NAME))
+        .join(profile_dir_name))
 }
 
-/// Creates the Chrome profile directory and restricts permissions to `0700` on Unix
+/// Creates the isolated browser profile directory and restricts permissions to `0700` on Unix
 /// so other local users cannot inspect saved YouTube/Netflix session cookies.
 pub fn ensure_secure_profile_dir(profile_dir: &Path) -> AppResult<()> {
     fs::create_dir_all(profile_dir).map_err(|err| {
-        eprintln!("[launcher] Failed to create Chrome profile directory: {err}");
-        AppError::Process("ไม่สามารถสร้างโฟลเดอร์โปรไฟล์ Chrome ได้".to_string())
+        eprintln!("[launcher] Failed to create browser profile directory: {err}");
+        AppError::Process("ไม่สามารถสร้างโฟลเดอร์โปรไฟล์เบราว์เซอร์ได้".to_string())
     })?;
 
     #[cfg(unix)]
@@ -99,8 +145,10 @@ pub fn ensure_secure_profile_dir(profile_dir: &Path) -> AppResult<()> {
         }
 
         fs::set_permissions(profile_dir, owner_only).map_err(|err| {
-            eprintln!("[launcher] Failed to set 0700 on Chrome profile directory: {err}");
-            AppError::Process("ไม่สามารถกำหนดสิทธิ์ความปลอดภัยให้โฟลเดอร์โปรไฟล์ Chrome ได้".to_string())
+            eprintln!("[launcher] Failed to set 0700 on browser profile directory: {err}");
+            AppError::Process(
+                "ไม่สามารถกำหนดสิทธิ์ความปลอดภัยให้โฟลเดอร์โปรไฟล์เบราว์เซอร์ได้".to_string(),
+            )
         })?;
     }
 
@@ -130,6 +178,88 @@ where
     keys.into_iter()
         .filter(|k| k.starts_with(ENV_PREFIX))
         .collect()
+}
+
+/// Resolves the browser engine and binary for `app` using Hybrid Browser policy:
+/// - `StreamingApp::Youtube`: prefers Brave Browser for built-in Brave Shields ad-blocking
+///   and automatically falls back to Google Chrome if Brave is not installed.
+/// - `StreamingApp::Netflix` and `StreamingApp::Music`: always use Google Chrome to guarantee
+///   Widevine DRM and existing Kiosk/CDP behavior.
+pub fn resolve_browser_for_app(
+    app: StreamingApp,
+    brave_bin_override: Option<&Path>,
+    chrome_bin_override: Option<&Path>,
+) -> AppResult<ResolvedBrowser> {
+    resolve_browser_for_app_with(
+        app,
+        || resolve_brave_binary(brave_bin_override),
+        || resolve_chrome_binary(chrome_bin_override),
+    )
+}
+
+pub(crate) fn resolve_browser_for_app_with<FB, FC>(
+    app: StreamingApp,
+    try_brave: FB,
+    try_chrome: FC,
+) -> AppResult<ResolvedBrowser>
+where
+    FB: FnOnce() -> Option<PathBuf>,
+    FC: FnOnce() -> AppResult<PathBuf>,
+{
+    if app == StreamingApp::Youtube {
+        if let Some(binary) = try_brave() {
+            return Ok(ResolvedBrowser {
+                kind: BrowserKind::Brave,
+                binary,
+            });
+        }
+        eprintln!(
+            "[launcher] Brave Browser not found; falling back to Google Chrome for YouTube."
+        );
+    }
+
+    let binary = try_chrome()?;
+    Ok(ResolvedBrowser {
+        kind: BrowserKind::Chrome,
+        binary,
+    })
+}
+
+/// Resolves Brave Browser binary (optional, used for YouTube ad-blocking):
+/// 1. Validated `DSSI_BRAVE_BIN` override (if configured)
+/// 2. macOS `/Applications/Brave Browser.app` (on macOS)
+/// 3. `brave-browser` or `brave-browser-stable` in `PATH`
+pub fn resolve_brave_binary(override_bin: Option<&Path>) -> Option<PathBuf> {
+    if let Some(custom_path) = override_bin {
+        return validate_executable_file(custom_path).ok();
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut mac_candidates = vec![PathBuf::from(
+            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+        )];
+        if let Ok(home) = env::var("HOME") {
+            mac_candidates.push(
+                PathBuf::from(home)
+                    .join("Applications/Brave Browser.app/Contents/MacOS/Brave Browser"),
+            );
+        }
+        for path in mac_candidates {
+            if validate_executable_file(&path).is_ok() {
+                return Some(path);
+            }
+        }
+    }
+
+    let candidates = ["brave-browser", "brave-browser-stable"];
+    for bin in candidates {
+        if let Some(resolved) = find_executable_in_path(bin) {
+            return Some(resolved);
+        }
+    }
+
+    None
 }
 
 /// Resolves Google Chrome binary:
@@ -192,7 +322,8 @@ mod tests {
     #[test]
     fn youtube_args_include_isolated_profile_kiosk_and_smart_tv_ua() {
         let dir = PathBuf::from("/home/test/.local/share/smarttv-launcher/chrome-profile");
-        let args = build_chrome_args(
+        let args = build_browser_args(
+            BrowserKind::Chrome,
             StreamingApp::Youtube,
             "https://www.youtube.com/tv",
             &dir,
@@ -205,6 +336,7 @@ mod tests {
         assert!(args.contains(&"--no-default-browser-check".to_string()));
         assert!(args.contains(&"--disable-session-crashed-bubble".to_string()));
         assert!(args.contains(&"--autoplay-policy=no-user-gesture-required".to_string()));
+        assert!(args.contains(&"--disable-background-networking".to_string()));
         assert!(args
             .iter()
             .any(|a| a.starts_with("--user-agent=") && a.contains("SMART-TV")));
@@ -216,9 +348,47 @@ mod tests {
     }
 
     #[test]
+    fn brave_youtube_args_omit_disable_background_networking_for_shields_and_keep_tv_ua() {
+        let dir = PathBuf::from("/home/test/.local/share/smarttv-launcher/brave-profile");
+        let args = build_browser_args(
+            BrowserKind::Brave,
+            StreamingApp::Youtube,
+            "https://www.youtube.com/tv",
+            &dir,
+            true,
+        );
+
+        assert!(args.contains(&format!("--user-data-dir={}", dir.display())));
+        assert!(args.contains(&"--kiosk".to_string()));
+        assert!(args.contains(&"--no-first-run".to_string()));
+        assert!(args.contains(&"--no-default-browser-check".to_string()));
+        assert!(args.contains(&"--disable-session-crashed-bubble".to_string()));
+        assert!(args.contains(&"--autoplay-policy=no-user-gesture-required".to_string()));
+        assert!(args.contains(&"--disable-sync".to_string()));
+        assert!(args.contains(&"--disable-default-apps".to_string()));
+        assert!(args.contains(&"--no-pings".to_string()));
+        assert!(args.contains(&"--disable-breakpad".to_string()));
+        // Brave Shields requires background networking to download/update filter lists.
+        assert!(!args.contains(&"--disable-background-networking".to_string()));
+        assert!(!args.contains(&"--disable-gpu".to_string()));
+        assert!(!args.contains(&"--disable-accelerated-video-decode".to_string()));
+        assert!(args
+            .iter()
+            .any(|a| a.starts_with("--user-agent=") && a.contains("SMART-TV")));
+        assert!(!args.iter().any(|a| a.starts_with("--remote-debugging-port=")));
+        #[cfg(target_os = "linux")]
+        assert!(args.contains(&"--password-store=basic".to_string()));
+        assert_eq!(
+            args.last().map(String::as_str),
+            Some("https://www.youtube.com/tv")
+        );
+    }
+
+    #[test]
     fn netflix_args_omit_smart_tv_user_agent_for_widevine_and_toggle_loopback_cdp() {
         let dir = PathBuf::from("/home/test/.local/share/smarttv-launcher/chrome-profile");
-        let args_enabled = build_chrome_args(
+        let args_enabled = build_browser_args(
+            BrowserKind::Chrome,
             StreamingApp::Netflix,
             "https://www.netflix.com",
             &dir,
@@ -235,7 +405,8 @@ mod tests {
             Some("https://www.netflix.com")
         );
 
-        let args_disabled = build_chrome_args(
+        let args_disabled = build_browser_args(
+            BrowserKind::Chrome,
             StreamingApp::Netflix,
             "https://www.netflix.com",
             &dir,
@@ -251,7 +422,13 @@ mod tests {
     fn music_args_use_kiosk_lan_url_without_spoofed_ua_or_cdp() {
         let dir = PathBuf::from("/home/test/.local/share/smarttv-launcher/chrome-profile");
         let lan_url = "http://192.168.1.42:27420/tv";
-        let args = build_chrome_args(StreamingApp::Music, lan_url, &dir, true);
+        let args = build_browser_args(
+            BrowserKind::Chrome,
+            StreamingApp::Music,
+            lan_url,
+            &dir,
+            true,
+        );
 
         assert!(args.contains(&format!("--user-data-dir={}", dir.display())));
         assert!(args.contains(&"--kiosk".to_string()));
@@ -269,6 +446,71 @@ mod tests {
     fn linux_args_include_basic_password_store_for_all_apps() {
         let dir = PathBuf::from("/home/test/.local/share/smarttv-launcher/chrome-profile");
         let cases = [
+            (
+                BrowserKind::Brave,
+                StreamingApp::Youtube,
+                "https://www.youtube.com/tv",
+                true,
+            ),
+            (
+                BrowserKind::Chrome,
+                StreamingApp::Youtube,
+                "https://www.youtube.com/tv",
+                true,
+            ),
+            (
+                BrowserKind::Chrome,
+                StreamingApp::Netflix,
+                "https://www.netflix.com",
+                true,
+            ),
+            (
+                BrowserKind::Chrome,
+                StreamingApp::Netflix,
+                "https://www.netflix.com",
+                false,
+            ),
+            (
+                BrowserKind::Chrome,
+                StreamingApp::Music,
+                "http://192.168.1.42:27420/tv",
+                true,
+            ),
+        ];
+
+        for (browser, app, url, enable_nav) in cases {
+            let args = build_browser_args(browser, app, url, &dir, enable_nav);
+            let has_basic_store = args.contains(&"--password-store=basic".to_string());
+            #[cfg(target_os = "linux")]
+            assert!(
+                has_basic_store,
+                "expected --password-store=basic for {browser:?}/{app:?} on Linux"
+            );
+            #[cfg(not(target_os = "linux"))]
+            assert!(
+                !has_basic_store,
+                "did not expect --password-store=basic for {browser:?}/{app:?} off Linux"
+            );
+        }
+    }
+
+    #[test]
+    fn chrome_kiosk_args_include_low_overhead_flags_without_breaking_drm_or_hw_decode() {
+        let dir = PathBuf::from("/home/test/.local/share/smarttv-launcher/chrome-profile");
+        let expected_flags = [
+            "--disable-sync",
+            "--disable-background-networking",
+            "--disable-default-apps",
+            "--no-pings",
+            "--disable-breakpad",
+        ];
+        let forbidden_flags = [
+            "--disable-gpu",
+            "--disable-accelerated-video-decode",
+            "--disable-software-rasterizer",
+            "--disable-component-update",
+        ];
+        let cases = [
             (StreamingApp::Youtube, "https://www.youtube.com/tv", true),
             (StreamingApp::Netflix, "https://www.netflix.com", true),
             (StreamingApp::Netflix, "https://www.netflix.com", false),
@@ -276,19 +518,71 @@ mod tests {
         ];
 
         for (app, url, enable_nav) in cases {
-            let args = build_chrome_args(app, url, &dir, enable_nav);
-            let has_basic_store = args.contains(&"--password-store=basic".to_string());
-            #[cfg(target_os = "linux")]
-            assert!(
-                has_basic_store,
-                "expected --password-store=basic for {app:?} on Linux"
-            );
-            #[cfg(not(target_os = "linux"))]
-            assert!(
-                !has_basic_store,
-                "did not expect --password-store=basic for {app:?} off Linux"
-            );
+            let args = build_browser_args(BrowserKind::Chrome, app, url, &dir, enable_nav);
+            for flag in expected_flags {
+                assert!(
+                    args.iter().any(|a| a == flag),
+                    "expected low-overhead flag {flag} for {app:?}"
+                );
+            }
+            for forbidden in forbidden_flags {
+                assert!(
+                    !args.iter().any(|a| a == forbidden),
+                    "forbidden flag {forbidden} must not be set for {app:?}"
+                );
+            }
+            if app == StreamingApp::Netflix {
+                assert!(!args.iter().any(|a| a.starts_with("--user-agent=")));
+            }
+            assert_eq!(args.last().map(String::as_str), Some(url));
         }
+    }
+
+    #[test]
+    fn resolve_browser_for_app_prefers_brave_for_youtube_falls_back_to_chrome_and_pins_netflix_music_to_chrome(
+    ) {
+        let brave_path = PathBuf::from("/usr/bin/brave-browser");
+        let chrome_path = PathBuf::from("/usr/bin/google-chrome-stable");
+
+        // 1. YouTube + Brave available -> Brave
+        let yt_brave = resolve_browser_for_app_with(
+            StreamingApp::Youtube,
+            || Some(brave_path.clone()),
+            || Ok(chrome_path.clone()),
+        )
+        .unwrap();
+        assert_eq!(yt_brave.kind, BrowserKind::Brave);
+        assert_eq!(yt_brave.binary, brave_path);
+
+        // 2. YouTube + Brave missing -> fallback to Chrome
+        let yt_fallback = resolve_browser_for_app_with(
+            StreamingApp::Youtube,
+            || None,
+            || Ok(chrome_path.clone()),
+        )
+        .unwrap();
+        assert_eq!(yt_fallback.kind, BrowserKind::Chrome);
+        assert_eq!(yt_fallback.binary, chrome_path);
+
+        // 3. Netflix -> always Chrome (never invokes Brave lookup)
+        let nf = resolve_browser_for_app_with(
+            StreamingApp::Netflix,
+            || panic!("Brave must never be selected for Netflix"),
+            || Ok(chrome_path.clone()),
+        )
+        .unwrap();
+        assert_eq!(nf.kind, BrowserKind::Chrome);
+        assert_eq!(nf.binary, chrome_path);
+
+        // 4. Music -> always Chrome (never invokes Brave lookup)
+        let music = resolve_browser_for_app_with(
+            StreamingApp::Music,
+            || panic!("Brave must never be selected for DSSI Music"),
+            || Ok(chrome_path.clone()),
+        )
+        .unwrap();
+        assert_eq!(music.kind, BrowserKind::Chrome);
+        assert_eq!(music.binary, chrome_path);
     }
 
     #[test]
@@ -298,12 +592,19 @@ mod tests {
             "HOME".to_string(),
             "DSSI_REMOTE_PORT".to_string(),
             "DSSI_CHROME_BIN".to_string(),
+            "DSSI_BRAVE_BIN".to_string(),
+            "DSSI_BRAVE_PROFILE_DIR".to_string(),
             "OTHER_DSSI_VAR".to_string(),
         ];
         let stripped = collect_dssi_env_keys(keys.clone());
         assert_eq!(
             stripped,
-            vec!["DSSI_REMOTE_PORT".to_string(), "DSSI_CHROME_BIN".to_string()]
+            vec![
+                "DSSI_REMOTE_PORT".to_string(),
+                "DSSI_CHROME_BIN".to_string(),
+                "DSSI_BRAVE_BIN".to_string(),
+                "DSSI_BRAVE_PROFILE_DIR".to_string(),
+            ]
         );
 
         let mut cmd = Command::new("true");
@@ -320,13 +621,27 @@ mod tests {
             .collect();
         assert!(removed.contains(&"DSSI_REMOTE_PORT".to_string()));
         assert!(removed.contains(&"DSSI_CHROME_BIN".to_string()));
+        assert!(removed.contains(&"DSSI_BRAVE_BIN".to_string()));
+        assert!(removed.contains(&"DSSI_BRAVE_PROFILE_DIR".to_string()));
         assert!(!removed.contains(&"PATH".to_string()));
     }
 
     #[cfg(unix)]
     #[test]
-    fn ensure_secure_profile_dir_enforces_0700_permissions() {
+    fn resolve_browser_profile_dir_separates_brave_and_chrome_profiles_with_0700() {
         use std::os::unix::fs::PermissionsExt;
+
+        let chrome_default = resolve_browser_profile_dir(BrowserKind::Chrome, None).unwrap();
+        let brave_default = resolve_browser_profile_dir(BrowserKind::Brave, None).unwrap();
+        assert_ne!(chrome_default, brave_default);
+        assert!(chrome_default.ends_with("smarttv-launcher/chrome-profile"));
+        assert!(brave_default.ends_with("smarttv-launcher/brave-profile"));
+
+        let custom = PathBuf::from("/tmp/custom-brave-profile");
+        assert_eq!(
+            resolve_browser_profile_dir(BrowserKind::Brave, Some(&custom)).unwrap(),
+            custom
+        );
 
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -334,15 +649,19 @@ mod tests {
             .as_nanos();
         let base = env::temp_dir().join(format!("dssi_perm_test_{nanos}"));
         let app_dir = base.join("smarttv-launcher");
-        let profile_dir = app_dir.join("chrome-profile");
+        let chrome_profile = app_dir.join("chrome-profile");
+        let brave_profile = app_dir.join("brave-profile");
 
-        ensure_secure_profile_dir(&profile_dir).unwrap();
+        ensure_secure_profile_dir(&chrome_profile).unwrap();
+        ensure_secure_profile_dir(&brave_profile).unwrap();
 
         let app_mode = fs::metadata(&app_dir).unwrap().permissions().mode() & 0o777;
-        let profile_mode = fs::metadata(&profile_dir).unwrap().permissions().mode() & 0o777;
+        let chrome_mode = fs::metadata(&chrome_profile).unwrap().permissions().mode() & 0o777;
+        let brave_mode = fs::metadata(&brave_profile).unwrap().permissions().mode() & 0o777;
 
         assert_eq!(app_mode, 0o700);
-        assert_eq!(profile_mode, 0o700);
+        assert_eq!(chrome_mode, 0o700);
+        assert_eq!(brave_mode, 0o700);
 
         let _ = fs::remove_dir_all(&base);
     }

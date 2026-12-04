@@ -11,11 +11,14 @@ import type {
 
 export interface SpatialNavCallbacks {
   isBusy: () => boolean;
+  isTextEntryActive?: () => boolean;
   getAudio: () => AudioStatus;
   onLaunch: (appId: AppId) => void;
   onForceCloseActiveApp: () => void;
   onRemoteOpened: () => void;
   onAudioOpened: () => void;
+  onSettingsOpened?: () => void;
+  onSettingsNav?: (key: NavKey) => boolean;
   onRegenerateRemoteToken: () => void;
   onVolumeChange: (nextVolume: number) => void;
   onMuteToggle: () => void;
@@ -35,11 +38,11 @@ const REMOTE_ACTION_TO_NAV: Partial<Record<RemoteAction, NavKey>> = {
 
 /**
  * Lit Reactive Controller encapsulating 10-foot 2D Spatial Navigation,
- * overlay focus state, local Home shortcuts (`R`, `Q`, `Ctrl+Q`, `M`),
+ * overlay focus state, local Home shortcuts (`R`, `Q`, `Ctrl+Q`, `S`, `M`),
  * ambient backdrop tinting, and Mobile Remote action dispatch (FR-1.3, FR-1.5, FR-4.4).
  *
  * Grid layout:
- * - Row 0 = [0: Remote, 1: Audio, 2: Exit]
+ * - Row 0 = [0: Remote, 1: Audio, 2: Settings, 3: Exit]
  * - Row 1 = [0: YouTube, 1: Netflix, 2: DSSI Music]
  */
 export class SpatialNavController implements ReactiveController {
@@ -71,7 +74,7 @@ export class SpatialNavController implements ReactiveController {
   setFocusTarget(row: FocusRow, col: FocusCol): void {
     if (this.overlay !== null || this.callbacks.isBusy()) return;
     this.row = row;
-    this.col = col;
+    this.col = row === 1 ? (Math.min(2, col) as FocusCol) : col;
     this.updateAmbientLight();
     this.host.requestUpdate();
   }
@@ -119,6 +122,22 @@ export class SpatialNavController implements ReactiveController {
     this.audioIdx = 0;
     this.host.requestUpdate();
     this.callbacks.onAudioOpened();
+  }
+
+  openSettings(): void {
+    if (this.callbacks.isBusy()) return;
+    this.overlay = "settings";
+    this.host.requestUpdate();
+    this.callbacks.onSettingsOpened?.();
+  }
+
+  toggleSettings(): void {
+    if (this.callbacks.isBusy()) return;
+    if (this.overlay === "settings") {
+      this.closeOverlays();
+    } else {
+      this.openSettings();
+    }
   }
 
   openExit(): void {
@@ -192,6 +211,16 @@ export class SpatialNavController implements ReactiveController {
       return;
     }
 
+    if (this.overlay === "settings") {
+      if (this.callbacks.onSettingsNav?.(key)) {
+        return;
+      }
+      if (key === "Escape") {
+        this.closeOverlays();
+      }
+      return;
+    }
+
     if (this.overlay === "exit") {
       this.dispatchExitDialogNav(key);
       return;
@@ -200,7 +229,7 @@ export class SpatialNavController implements ReactiveController {
     // Home Launcher (locked while launching or streaming app is active)
     if (this.callbacks.isBusy()) return;
 
-    const rowLen = 3;
+    const rowLen = this.row === 0 ? 4 : 3;
     if (key === "ArrowRight") {
       this.col = ((this.col + 1) % rowLen) as FocusCol;
       this.updateAmbientLight();
@@ -218,6 +247,7 @@ export class SpatialNavController implements ReactiveController {
     } else if (key === "ArrowDown") {
       if (this.row === 0) {
         this.row = 1;
+        this.col = Math.min(2, this.col) as FocusCol;
         this.updateAmbientLight();
         this.host.requestUpdate();
       }
@@ -290,6 +320,8 @@ export class SpatialNavController implements ReactiveController {
     } else if (this.row === 0 && this.col === 1) {
       this.openAudio();
     } else if (this.row === 0 && this.col === 2) {
+      this.openSettings();
+    } else if (this.row === 0 && this.col === 3) {
       this.openExit();
     } else if (this.row === 1 && this.col === 0) {
       this.callbacks.onLaunch("youtube");
@@ -301,6 +333,10 @@ export class SpatialNavController implements ReactiveController {
   }
 
   private readonly handleKeyDown = (e: KeyboardEvent): void => {
+    if (this.callbacks.isTextEntryActive?.()) {
+      return;
+    }
+
     // Prevent Tab from moving native DOM focus independently of 10-foot spatial focus
     if (e.key === "Tab") {
       e.preventDefault();
@@ -318,6 +354,7 @@ export class SpatialNavController implements ReactiveController {
         e.key === "F12" ||
         lowerKey === "q" ||
         lowerKey === "r" ||
+        lowerKey === "s" ||
         lowerKey === "m")
     ) {
       e.preventDefault();
@@ -331,13 +368,19 @@ export class SpatialNavController implements ReactiveController {
       return;
     }
 
+    if (e.altKey && lowerKey === "s" && !this.callbacks.isBusy()) {
+      e.preventDefault();
+      this.toggleSettings();
+      return;
+    }
+
     if (this.overlay === "audio" && !e.ctrlKey && !e.altKey && !e.metaKey && lowerKey === "m") {
       e.preventDefault();
       this.callbacks.onMuteToggle();
       return;
     }
 
-    // Local Home Shortcuts: Q / Ctrl+Q (Exit) and R (Remote QR) — NEVER global shortcuts
+    // Local Home Shortcuts: Q / Ctrl+Q (Exit), R (Remote QR), and S (Settings) — NEVER global shortcuts
     if (!this.callbacks.isBusy() && this.overlay === null) {
       if (
         (e.ctrlKey && lowerKey === "q") ||
@@ -350,6 +393,11 @@ export class SpatialNavController implements ReactiveController {
       if (!e.ctrlKey && !e.altKey && !e.metaKey && lowerKey === "r") {
         e.preventDefault();
         this.openRemote();
+        return;
+      }
+      if (!e.ctrlKey && !e.altKey && !e.metaKey && lowerKey === "s") {
+        e.preventDefault();
+        this.openSettings();
         return;
       }
     }

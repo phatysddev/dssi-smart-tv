@@ -113,6 +113,33 @@
       font-size: 13px;
     }
 
+    .topbar-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .top-icon-btn {
+      width: 30px;
+      height: 28px;
+      border-radius: 999px;
+      background: var(--surface-1);
+      border: 1px solid var(--border);
+      color: var(--text-2);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      outline: none;
+      transition: color 160ms ease, border-color 160ms ease, background 160ms ease;
+    }
+
+    .top-icon-btn:active {
+      background: var(--surface-press);
+      color: var(--text-1);
+      border-color: var(--border-strong);
+    }
+
     .vol-readout {
       font-size: 12px;
       font-weight: 500;
@@ -344,9 +371,9 @@
       gap: 10px;
     }
 
-    .row-3 {
+    .row-4 {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(4, 1fr);
       gap: 10px;
     }
 
@@ -506,6 +533,97 @@
       opacity: 1;
       transform: translateX(-50%) translateY(0);
     }
+
+    .text-modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 40;
+      background: rgba(0, 0, 0, 0.72);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+      transition: opacity 180ms ease, visibility 0s linear 180ms;
+    }
+
+    .text-modal-backdrop.is-open {
+      opacity: 1;
+      visibility: visible;
+      pointer-events: auto;
+      transition: opacity 180ms ease, visibility 0s linear 0s;
+    }
+
+    .text-modal {
+      width: 100%;
+      max-width: 360px;
+      background: var(--surface-1);
+      border: 1px solid var(--border-strong);
+      border-radius: 22px;
+      padding: 20px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .text-modal-title { font-size: 15px; font-weight: 600; color: var(--text-1); }
+    .text-modal-sub { font-size: 12px; color: var(--text-2); line-height: 1.4; }
+    .text-input-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0 12px;
+      height: 46px;
+      border-radius: 14px;
+      background: var(--bg);
+      border: 1px solid var(--border-strong);
+    }
+    .text-input-field {
+      flex: 1;
+      min-width: 0;
+      border: none;
+      background: transparent;
+      color: var(--text-1);
+      font-family: inherit;
+      font-size: 15px;
+      outline: none;
+      user-select: text;
+      -webkit-user-select: text;
+      touch-action: auto;
+    }
+    .text-eye-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-2);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 4px;
+      cursor: pointer;
+    }
+    .text-modal-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .modal-btn {
+      height: 44px;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text-1);
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .modal-btn.is-primary {
+      background: var(--text-1);
+      color: #09090b;
+      border-color: var(--text-1);
+      font-weight: 600;
+    }
   </style>
 </head>
 <body>
@@ -520,7 +638,19 @@
           <span class="now-context" id="nowContext">หน้าหลัก</span>
         </div>
       </div>
-      <div class="vol-readout" id="volReadout">70%</div>
+      <div class="topbar-actions">
+        <button class="top-icon-btn" id="btnKeyboard" type="button" aria-label="พิมพ์ข้อความหรือรหัสผ่าน">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="5" width="20" height="14" rx="2.5"></rect>
+            <line x1="6" y1="10" x2="6.01" y2="10"></line>
+            <line x1="10" y1="10" x2="10.01" y2="10"></line>
+            <line x1="14" y1="10" x2="14.01" y2="10"></line>
+            <line x1="18" y1="10" x2="18.01" y2="10"></line>
+            <line x1="7" y1="15" x2="17" y2="15"></line>
+          </svg>
+        </button>
+        <div class="vol-readout" id="volReadout">70%</div>
+      </div>
     </header>
 
     <!-- Unified Touch + Edge D-Pad / Precision Trackpad Cursor Surface -->
@@ -556,7 +686,7 @@
 
     <!-- Hardware Control Cluster -->
     <section class="cluster">
-      <div class="row-3">
+      <div class="row-4">
         <button class="key-btn" data-nav="back" type="button" aria-label="ย้อนกลับ">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="15 18 9 12 15 6"></polyline>
@@ -574,6 +704,13 @@
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <polygon points="6 5 14 12 6 19 6 5"></polygon>
             <line x1="18" y1="5" x2="18" y2="19"></line>
+          </svg>
+        </button>
+
+        <button class="key-btn" id="btnSettings" type="button" aria-label="ตั้งค่า">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
           </svg>
         </button>
       </div>
@@ -617,6 +754,26 @@
         </button>
       </div>
     </section>
+  </div>
+
+  <div class="text-modal-backdrop" id="textModalBackdrop" role="dialog" aria-modal="true" aria-label="ส่งข้อความหรือรหัสผ่านไปยังทีวี">
+    <div class="text-modal">
+      <div class="text-modal-title">ส่งรหัสผ่านไปยังทีวี</div>
+      <div class="text-modal-sub">พิมพ์รหัสผ่าน Wi-Fi จากคีย์บอร์ดมือถือเพื่อกรอกลงในหน้าตั้งค่าบนจอทีวีโดยตรง</div>
+      <div class="text-input-wrap">
+        <input class="text-input-field" id="remoteTextInput" type="password" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" maxlength="128" placeholder="กรอกรหัสผ่าน" />
+        <button class="text-eye-btn" id="btnToggleTextMask" type="button" aria-label="แสดงหรือซ่อนรหัสผ่าน">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+            <circle cx="12" cy="12" r="3"></circle>
+          </svg>
+        </button>
+      </div>
+      <div class="text-modal-actions">
+        <button class="modal-btn" id="btnCancelText" type="button">ยกเลิก</button>
+        <button class="modal-btn is-primary" id="btnSendText" type="button">ส่งไปยังทีวี</button>
+      </div>
+    </div>
   </div>
 
   <div class="notice" id="notice"></div>
@@ -1022,6 +1179,56 @@
       // Cluster buttons
       document.querySelectorAll("[data-nav]").forEach((btn) => {
         btn.addEventListener("click", () => emitNav(btn.getAttribute("data-nav")));
+      });
+
+      const btnSettings = document.getElementById("btnSettings");
+      const btnKeyboard = document.getElementById("btnKeyboard");
+      const textModalBackdrop = document.getElementById("textModalBackdrop");
+      const remoteTextInput = document.getElementById("remoteTextInput");
+      const btnToggleTextMask = document.getElementById("btnToggleTextMask");
+      const btnCancelText = document.getElementById("btnCancelText");
+      const btnSendText = document.getElementById("btnSendText");
+
+      btnSettings.addEventListener("click", () => {
+        if (state.rejected) return;
+        haptic(12);
+        sendPacket({ type: "settings_toggle" });
+      });
+
+      function closeTextModal() {
+        textModalBackdrop.classList.remove("is-open");
+        remoteTextInput.value = "";
+        remoteTextInput.type = "password";
+      }
+
+      btnKeyboard.addEventListener("click", () => {
+        if (state.rejected) return;
+        haptic(10);
+        textModalBackdrop.classList.add("is-open");
+        setTimeout(() => remoteTextInput.focus(), 60);
+      });
+
+      btnToggleTextMask.addEventListener("click", () => {
+        remoteTextInput.type = remoteTextInput.type === "password" ? "text" : "password";
+      });
+      btnCancelText.addEventListener("click", closeTextModal);
+      textModalBackdrop.addEventListener("click", (e) => {
+        if (e.target === textModalBackdrop) closeTextModal();
+      });
+      function submitRemoteText() {
+        const text = remoteTextInput.value;
+        if (!text) return;
+        haptic(12);
+        sendPacket({ type: "text_input", text });
+        closeTextModal();
+        showNotice("ส่งข้อความไปยังทีวีแล้ว");
+      }
+      btnSendText.addEventListener("click", submitRemoteText);
+      remoteTextInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          submitRemoteText();
+        }
       });
 
       // Volume with press-and-hold repeat

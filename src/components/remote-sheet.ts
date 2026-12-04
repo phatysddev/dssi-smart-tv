@@ -49,8 +49,8 @@ export class RemoteSheet extends LitElement {
         border-radius: 28px;
         background: rgba(20, 20, 24, 0.94);
         border: 1px solid rgba(255, 255, 255, 0.11);
-        backdrop-filter: blur(40px);
-        -webkit-backdrop-filter: blur(40px);
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
         box-shadow:
           inset 0 1px 0 rgba(255, 255, 255, 0.08),
           0 36px 96px rgba(0, 0, 0, 0.78);
@@ -59,17 +59,26 @@ export class RemoteSheet extends LitElement {
         align-items: center;
         text-align: center;
         opacity: 0;
+        visibility: hidden;
         pointer-events: none;
         transform: translate(-50%, -48%) scale(0.96);
         transition:
           opacity 220ms ease,
-          transform 280ms var(--ease-out);
+          transform 280ms var(--ease-out),
+          visibility 0s linear 220ms;
       }
 
       .qr-modal.is-open {
         opacity: 1;
+        visibility: visible;
         pointer-events: auto;
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
         transform: translate(-50%, -50%) scale(1);
+        transition:
+          opacity 220ms ease,
+          transform 280ms var(--ease-out),
+          visibility 0s linear 0s;
       }
 
       .qr-status {

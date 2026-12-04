@@ -10,9 +10,10 @@ use crate::config::{
     CHROME_SIGTERM_TIMEOUT,
 };
 use crate::error::{AppError, AppResult};
+use crate::overlay::OverlayManager;
 use chrome::{
-    build_chrome_args, ensure_secure_profile_dir, resolve_chrome_binary,
-    resolve_chrome_profile_dir, sanitize_child_env,
+    build_browser_args, ensure_secure_profile_dir, resolve_browser_for_app,
+    resolve_browser_profile_dir, sanitize_child_env, BrowserKind,
 };
 use lock::cleanup_stale_chrome_locks;
 use music_service::MusicServiceManager;
@@ -26,7 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager};
-use window::focus_main_window;
+use window::{focus_main_window, hide_main_window_if_active, should_hide_window_for_generation};
 
 pub const APP_STATE_CHANGED_EVENT: &str = "app-state-changed";
 
@@ -89,10 +90,12 @@ struct LauncherInner {
 struct LauncherSettings {
     chrome_bin_override: Option<PathBuf>,
     chrome_profile_override: Option<PathBuf>,
+    brave_bin_override: Option<PathBuf>,
+    brave_profile_override: Option<PathBuf>,
     netflix_spatial_nav: bool,
 }
 
-/// Manages the lifecycle of the single active `google-chrome-stable` kiosk process (FR-2.1..FR-2.5)
+/// Manages the lifecycle of the single active browser kiosk process (Brave/Chrome, FR-2.1..FR-2.5)
 /// as well as the DSSI Music Jukebox backend service lifecycle.
 #[derive(Clone)]
 pub struct AppLauncher {
@@ -115,6 +118,8 @@ impl AppLauncher {
             settings: LauncherSettings {
                 chrome_bin_override: config.chrome_bin.clone(),
                 chrome_profile_override: config.chrome_profile_dir.clone(),
+                brave_bin_override: config.brave_bin.clone(),
+                brave_profile_override: config.brave_profile_dir.clone(),
                 netflix_spatial_nav: config.netflix_spatial_nav,
             },
             music_service: MusicServiceManager::new(config),
@@ -139,16 +144,52 @@ impl AppLauncher {
 
         // FR-2.1: Close any previously active app before launching a new one.
         // Suppress its exit event so the UI does not flicker to idle mid-switch.
-        self.terminate_active_process(true);
+        let had_previous = self.terminate_active_process(true);
 
-        let chrome_bin = resolve_chrome_binary(self.settings.chrome_bin_override.as_deref())?;
-        let profile_dir =
-            resolve_chrome_profile_dir(self.settings.chrome_profile_override.as_deref())?;
-        ensure_secure_profile_dir(&profile_dir)?;
+        let browser = match resolve_browser_for_app(
+            app,
+            self.settings.brave_bin_override.as_deref(),
+            self.settings.chrome_bin_override.as_deref(),
+        ) {
+            Ok(resolved) => resolved,
+            Err(err) => {
+                if had_previous {
+                    self.recover_launcher_after_failed_switch(app_handle);
+                }
+                return Err(err);
+            }
+        };
+        let profile_override = match browser.kind {
+            BrowserKind::Brave => self.settings.brave_profile_override.as_deref(),
+            BrowserKind::Chrome => self.settings.chrome_profile_override.as_deref(),
+        };
+        let profile_dir = match resolve_browser_profile_dir(browser.kind, profile_override) {
+            Ok(dir) => dir,
+            Err(err) => {
+                if had_previous {
+                    self.recover_launcher_after_failed_switch(app_handle);
+                }
+                return Err(err);
+            }
+        };
+        if let Err(err) = ensure_secure_profile_dir(&profile_dir) {
+            if had_previous {
+                self.recover_launcher_after_failed_switch(app_handle);
+            }
+            return Err(err);
+        }
 
         let target_url = match app.static_url() {
             Some(url) => url.to_string(),
-            None => self.music_service.ensure_ready_and_resolve_url()?,
+            None => match self.music_service.ensure_ready_and_resolve_url() {
+                Ok(url) => url,
+                Err(err) => {
+                    if had_previous {
+                        self.recover_launcher_after_failed_switch(app_handle);
+                    }
+                    return Err(err);
+                }
+            },
         };
 
         // Clean up any stale SingletonLock and stale DevToolsActivePort from a previous run.
@@ -157,8 +198,14 @@ impl AppLauncher {
 
         let enable_netflix_nav =
             app == StreamingApp::Netflix && self.settings.netflix_spatial_nav;
-        let args = build_chrome_args(app, &target_url, &profile_dir, enable_netflix_nav);
-        let mut cmd = Command::new(&chrome_bin);
+        let args = build_browser_args(
+            browser.kind,
+            app,
+            &target_url,
+            &profile_dir,
+            enable_netflix_nav,
+        );
+        let mut cmd = Command::new(&browser.binary);
         sanitize_child_env(&mut cmd);
         cmd.args(&args)
             .stdin(Stdio::null())
@@ -168,13 +215,20 @@ impl AppLauncher {
         let mut child = match spawner::spawn_managed_child(cmd) {
             Ok(child) => child,
             Err(err) => {
-                eprintln!("[launcher] Failed to spawn Chrome: {err}");
+                eprintln!(
+                    "[launcher] Failed to spawn {}: {err}",
+                    browser.kind.display_name()
+                );
                 if app == StreamingApp::Music {
                     self.music_service.on_app_closed();
                 }
-                return Err(AppError::Process(
-                    "ไม่สามารถเปิด Google Chrome ได้ กรุณาตรวจสอบการติดตั้ง".to_string(),
-                ));
+                if had_previous {
+                    self.recover_launcher_after_failed_switch(app_handle);
+                }
+                return Err(AppError::Process(format!(
+                    "ไม่สามารถเปิด {} ได้ กรุณาตรวจสอบการติดตั้ง",
+                    browser.kind.display_name()
+                )));
             }
         };
 
@@ -207,6 +261,21 @@ impl AppLauncher {
         );
         notify_remote_state(app_handle);
 
+        // Hide the WebKitGTK launcher window once Chrome is up so background compositing stops.
+        let hide_inner = Arc::clone(&self.inner);
+        hide_main_window_if_active(
+            app_handle,
+            Arc::new(move || {
+                let active_gen = hide_inner
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .active
+                    .as_ref()
+                    .map(|a| a.generation);
+                should_hide_window_for_generation(active_gen, generation)
+            }),
+        );
+
         // Background watcher: waits on the child process to prevent zombies and detect external exits (e.g., Alt+F4).
         let inner = Arc::clone(&self.inner);
         let handle = app_handle.clone();
@@ -236,6 +305,9 @@ impl AppLauncher {
                 if exited_app == Some(StreamingApp::Music) {
                     music_service.on_app_closed();
                 }
+                if let Some(overlay) = handle.try_state::<OverlayManager>() {
+                    overlay.close_quick_settings(&handle);
+                }
                 let _ = handle.emit(
                     APP_STATE_CHANGED_EVENT,
                     AppStateChangedPayload { active_app: None },
@@ -260,6 +332,9 @@ impl AppLauncher {
 
     /// Gracefully closes the active streaming app (SIGTERM -> fallback SIGKILL) and focuses the launcher.
     pub fn close_active_app(&self, app_handle: &AppHandle) -> AppResult<()> {
+        if let Some(overlay) = app_handle.try_state::<OverlayManager>() {
+            overlay.close_quick_settings(app_handle);
+        }
         let _op_guard = self.op_lock.lock().unwrap_or_else(|p| p.into_inner());
         let had_active = self.terminate_active_process(true);
 
@@ -282,6 +357,27 @@ impl AppLauncher {
             }),
         );
         Ok(())
+    }
+
+    /// Restores the main launcher window and resets UI state when switching from a
+    /// previously active app fails before the replacement Chrome process can start.
+    fn recover_launcher_after_failed_switch(&self, app_handle: &AppHandle) {
+        let _ = app_handle.emit(
+            APP_STATE_CHANGED_EVENT,
+            AppStateChangedPayload { active_app: None },
+        );
+        notify_remote_state(app_handle);
+        let idle_check_inner = Arc::clone(&self.inner);
+        focus_main_window(
+            app_handle,
+            Arc::new(move || {
+                idle_check_inner
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .active
+                    .is_none()
+            }),
+        );
     }
 
     /// Terminates any running Chrome and launcher-spawned DSSI Music processes during shutdown (NFR-3).
@@ -414,5 +510,54 @@ mod tests {
         };
         let json = serde_json::to_value(&payload).unwrap();
         assert_eq!(json, serde_json::json!({ "activeApp": "youtube" }));
+    }
+
+    #[test]
+    fn launcher_generation_guards_prevent_stale_hide_after_close_or_switch() {
+        let mut inner = LauncherInner {
+            active: None,
+            generation: 0,
+        };
+
+        // Launch #1
+        inner.generation += 1;
+        let gen1 = inner.generation;
+        inner.active = Some(ActiveAppProcess {
+            app: StreamingApp::Youtube,
+            pid: 1001,
+            generation: gen1,
+            suppress_exit_event: false,
+            netflix_nav_session: None,
+        });
+        assert!(should_hide_window_for_generation(
+            inner.active.as_ref().map(|a| a.generation),
+            gen1
+        ));
+
+        // Switch to Launch #2: stale hide timer for gen1 must NOT hide gen2.
+        inner.generation += 1;
+        let gen2 = inner.generation;
+        inner.active = Some(ActiveAppProcess {
+            app: StreamingApp::Netflix,
+            pid: 1002,
+            generation: gen2,
+            suppress_exit_event: false,
+            netflix_nav_session: None,
+        });
+        assert!(!should_hide_window_for_generation(
+            inner.active.as_ref().map(|a| a.generation),
+            gen1
+        ));
+        assert!(should_hide_window_for_generation(
+            inner.active.as_ref().map(|a| a.generation),
+            gen2
+        ));
+
+        // Close active app: stale hide timer for gen2 must NOT hide idle window.
+        inner.active = None;
+        assert!(!should_hide_window_for_generation(
+            inner.active.as_ref().map(|a| a.generation),
+            gen2
+        ));
     }
 }

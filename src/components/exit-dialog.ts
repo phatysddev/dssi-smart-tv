@@ -25,24 +25,33 @@ export class ExitDialog extends LitElement {
         width: min(380px, calc(100vw - 48px));
         padding: 28px;
         border-radius: 24px;
-        background: rgba(24, 24, 28, 0.92);
+        background: rgba(24, 24, 28, 0.94);
         border: 1px solid rgba(255, 255, 255, 0.12);
-        backdrop-filter: blur(40px);
-        -webkit-backdrop-filter: blur(40px);
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
         box-shadow: 0 32px 84px rgba(0, 0, 0, 0.72);
         text-align: center;
         opacity: 0;
+        visibility: hidden;
         pointer-events: none;
         transform: translate(-50%, -48%) scale(0.96);
         transition:
           opacity 220ms ease,
-          transform 280ms var(--ease-out);
+          transform 280ms var(--ease-out),
+          visibility 0s linear 220ms;
       }
 
       .dialog.is-open {
         opacity: 1;
+        visibility: visible;
         pointer-events: auto;
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
         transform: translate(-50%, -50%) scale(1);
+        transition:
+          opacity 220ms ease,
+          transform 280ms var(--ease-out),
+          visibility 0s linear 0s;
       }
 
       .dialog h2 {

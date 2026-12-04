@@ -79,6 +79,58 @@ pub fn set_audio_sink(sink_id: &str) -> AppResult<()> {
     }
 }
 
+/// Sets system input (microphone) volume (0..=100) and unmutes via `wpctl`/`pactl` on Linux, or `osascript` on macOS.
+pub fn set_input_volume(volume: u8) -> AppResult<()> {
+    let clamped = volume.min(100);
+
+    #[cfg(target_os = "macos")]
+    {
+        macos::set_input_volume(clamped)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        if pipewire::set_input_volume(clamped).is_ok() {
+            return Ok(());
+        }
+        pulseaudio::set_input_volume(clamped)
+    }
+}
+
+/// Sets input (microphone) mute state via `wpctl`/`pactl` on Linux, or `osascript` on macOS.
+pub fn set_input_mute(muted: bool) -> AppResult<()> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::set_input_mute(muted)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        if pipewire::set_input_mute(muted).is_ok() {
+            return Ok(());
+        }
+        pulseaudio::set_input_mute(muted)
+    }
+}
+
+/// Switches the default audio input source after strict input validation to prevent flag/command injection.
+pub fn set_audio_source(source_id: &str) -> AppResult<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let validated = validate_macos_sink_id(source_id)?;
+        macos::set_audio_source(validated)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let validated = validate_linux_sink_id(source_id)?;
+        if pipewire::set_audio_source(validated).is_ok() {
+            return Ok(());
+        }
+        pulseaudio::set_audio_source(validated)
+    }
+}
+
 /// Strict whitelist validator for Linux PipeWire (`wpctl`) / PulseAudio (`pactl`) sink IDs.
 ///
 /// Enforces:

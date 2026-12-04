@@ -9,7 +9,14 @@ export class AudioSheet extends LitElement {
   open = false;
 
   @property({ type: Object })
-  audio: AudioStatus = { volume: 70, muted: false, sinks: [] };
+  audio: AudioStatus = {
+    volume: 70,
+    muted: false,
+    sinks: [],
+    inputVolume: 70,
+    inputMuted: false,
+    sources: [],
+  };
 
   @property({ type: Number })
   focusIdx = 0;
@@ -29,21 +36,32 @@ export class AudioSheet extends LitElement {
         width: min(390px, calc(100vw - 48px));
         z-index: 25;
         border-radius: 26px;
-        background: rgba(22, 22, 26, 0.88);
+        background: rgba(22, 22, 26, 0.92);
         border: 1px solid rgba(255, 255, 255, 0.12);
-        backdrop-filter: blur(40px);
-        -webkit-backdrop-filter: blur(40px);
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
         box-shadow: 0 28px 80px rgba(0, 0, 0, 0.65);
         padding: 28px;
         display: flex;
         flex-direction: column;
         gap: 28px;
+        visibility: hidden;
+        pointer-events: none;
         transform: translateX(calc(100% + 40px));
-        transition: transform 340ms var(--ease-out);
+        transition:
+          transform 340ms var(--ease-out),
+          visibility 0s linear 340ms;
       }
 
       .audio-sheet.is-open {
+        visibility: visible;
+        pointer-events: auto;
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
         transform: translateX(0);
+        transition:
+          transform 340ms var(--ease-out),
+          visibility 0s linear 0s;
       }
 
       .sheet-title {

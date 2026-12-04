@@ -9,17 +9,18 @@
 ## ฟีเจอร์หลัก
 
 - **10-Foot Home Launcher UI:** การ์ดแอปขนาดใหญ่ชัดเจนสำหรับ **YouTube** และ **Netflix** รองรับ 2D Spatial Navigation ด้วยปุ่มลูกศรแบบไม่หลุด Focus และซ่อนเคอร์เซอร์เมาส์อัตโนมัติเมื่อไม่ขยับเกิน 3 วินาที
-- **YouTube TV & Netflix Kiosk Mode:**
-  - เปิด YouTube ในโหมด Leanback (`https://www.youtube.com/tv`) พร้อม Smart TV User-Agent ที่บังคับด้วยปุ่มลูกศรและรีโมทได้ 100%
-  - เปิด Netflix (`https://www.netflix.com`) ผ่าน Google Chrome แท้เพื่อรองรับ Widevine DRM
-  - แยก Browser Profile เฉพาะโหมดทีวีไว้ที่ `~/.local/share/smarttv-launcher/chrome-profile` (กำหนดสิทธิ์ `0700` เฉพาะเจ้าของบัญชี) เพื่อจำ Login แยกจากเบราว์เซอร์หลักและควบคุม Process ได้แม่นยำ
+- **YouTube TV, Netflix & DSSI Music Kiosk Mode (Hybrid Browser):**
+  - เปิด YouTube ในโหมด Leanback (`https://www.youtube.com/tv`) บน **Brave Browser** (หากติดตั้งไว้) เพื่อบล็อกโฆษณาด้วย Brave Shields พร้อม Smart TV User-Agent และ fallback ไปใช้ Google Chrome อัตโนมัติหากไม่พบ Brave
+  - เปิด Netflix (`https://www.netflix.com`) และ DSSI Music (`/tv`) ผ่าน **Google Chrome** แท้เพื่อรองรับ Widevine DRM เต็มรูปแบบ
+  - แยก Browser Profile เฉพาะโหมดทีวีไว้ที่ `~/.local/share/smarttv-launcher/brave-profile` และ `chrome-profile` (กำหนดสิทธิ์ `0700` เฉพาะเจ้าของบัญชี) เพื่อจำ Login แยกจากเบราว์เซอร์หลักและควบคุม Process ได้แม่นยำ
 - **Global Return-to-Home Shortcut:** กด `F12` หรือ `Alt+Home` ขณะดูสตรีมมิ่งเพื่อปิดแอปอย่างนุ่มนวล (`SIGTERM`) และสลับกลับมาหน้า Launcher ทันที
 - **Mobile Web Remote (สแกน QR Code ใช้มือถือเป็นรีโมท):**
   - สแกน QR Code แบบ Offline SVG จากบนหน้าจอทีวีเพื่อเปิดหน้าเว็บรีโมทบนสมาร์ทโฟนผ่านวง Wi-Fi เดียวกันทันทีโดยไม่ต้องลงแอป
   - รองรับ Unified Trackpad / D-Pad, ปุ่ม Back / Home / Play-Pause, ปรับระดับเสียง/Mute แบบซิงก์สองทาง และปุ่มลัดเปิด YouTube / Netflix ทั้งขณะอยู่หน้าหลักและขณะดูสตรีมมิ่ง
-- **OS Audio & Power Integration:**
+- **OS Audio, Wi-Fi, Bluetooth & OSD HUD Overlay:**
   - ป้องกันจอดับ/เครื่องหลับอัตโนมัติตลอดเวลาที่เปิด Launcher ด้วย `systemd-inhibit` (Linux) หรือ `caffeinate` (macOS)
-  - ปรับระดับเสียงและสลับช่องสัญญาณเสียงออก (HDMI / Bluetooth / Speakers) ผ่าน `wpctl` (PipeWire) / `pactl` (PulseAudio) หรือ `osascript` / `SwitchAudioSource` (macOS)
+  - **OSD HUD Overlay:** หน้าต่างโปร่งใส `overlay` แสดงแถบแคปซูล Minimal มุมขวาบน (~1.8 วินาที) ทับเหนือ Chrome Kiosk เมื่อปรับเสียง/Mute/สลับลำโพง/เชื่อมรีโมท โดยไม่แย่ง Focus จากแอปที่เล่นอยู่
+  - **Dual-Mode System Settings:** หน้า `ตั้งค่า` แบบเต็มจอ 2 คอลัมน์เมื่ออยู่หน้า Home (`S` หรือปุ่มตั้งค่า) และแบบ Slide-Over Quick Settings Overlay ชิดขวาเมื่อกำลังดู YouTube/Netflix/Music (`Alt+S` หรือปุ่มตั้งค่าบนรีโมทมือถือ) ครอบคลุม **เสียง Output & Input**, **Wi-Fi (`nmcli`)**, **Bluetooth (`bluetoothctl`/`rfkill`)** และ **รีโมทมือถือ**
   - จัดการ Cleanup โปรเซสลูกและ Local Server ทั้งหมดอัตโนมัติเมื่อปิดโปรแกรม ไม่ทิ้งโปรเซสหรือพอร์ตค้าง
 
 ---
@@ -53,6 +54,8 @@
 | `DSSI_REMOTE_MAX_CLIENTS` | `4` | จำนวนสมาร์ทโฟนเชื่อมต่อ WebSocket พร้อมกันสูงสุด (`1`–`32`) |
 | `DSSI_CHROME_BIN` | *(ว่าง)* | กำหนดเส้นทางไบนารี Google Chrome เอง (ตรวจสอบว่าไฟล์มีอยู่จริงและเป็น executable) |
 | `DSSI_CHROME_PROFILE_DIR` | *(ว่าง)* | กำหนดโฟลเดอร์โปรไฟล์ Chrome แยกเอง (ค่าเริ่มต้น `~/.local/share/smarttv-launcher/chrome-profile`) |
+| `DSSI_BRAVE_BIN` | *(ว่าง)* | กำหนดเส้นทางไบนารี Brave Browser เองสำหรับโหมด Hybrid YouTube (หากไม่พบจะ fallback เป็น Chrome) |
+| `DSSI_BRAVE_PROFILE_DIR` | *(ว่าง)* | กำหนดโฟลเดอร์โปรไฟล์ Brave แยกเอง (ค่าเริ่มต้น `~/.local/share/smarttv-launcher/brave-profile`) |
 | `DSSI_CURSOR_IDLE_MS` | `3000` | ระยะเวลาซ่อนเคอร์เซอร์เมื่อไม่ขยับเมาส์ (มิลลิวินาที) |
 
 ### Frontend Build-Time (`VITE_*` — เฉพาะค่า UI ที่ไม่ใช่ความลับ)
@@ -69,14 +72,14 @@
 - **Desktop Framework:** [Tauri v2](https://v2.tauri.app/) (Rust Backend + WebView Frontend)
 - **Frontend:** [Lit](https://lit.dev/) (Web Components + Reactive Controllers) + TypeScript + Vite
 - **Backend / System Integration:** Rust (`axum`, `tokio`, `qrcode`, `rand::rngs::OsRng`, `tauri-plugin-global-shortcut`)
-- **Streaming Runtime:** `google-chrome-stable` (Kiosk Mode + Isolated `0700` Profile)
+- **Streaming Runtime:** `google-chrome-stable` + optional `brave-browser` (Hybrid Kiosk Mode + Isolated `0700` Profiles)
 
 ---
 
 ## System Prerequisites (Ubuntu Linux)
 
 ### 1. ติดตั้ง Runtime สำหรับใช้งานจริง
-ต้องติดตั้ง **Google Chrome Stable** (จำเป็นสำหรับ Widevine DRM บน Netflix):
+ต้องติดตั้ง **Google Chrome Stable** (จำเป็นสำหรับ Widevine DRM บน Netflix และ DSSI Music):
 
 ```bash
 wget -q -O - https://dl.google.com/linux/linux_signing_key.pub | sudo gpg --dearmor -o /usr/share/keyrings/google-chrome.gpg
@@ -84,8 +87,18 @@ echo "deb [arch=amd64 signed-by=/usr/share/keyrings/google-chrome.gpg] http://dl
 sudo apt update && sudo apt install -y google-chrome-stable
 ```
 
+*(ทางเลือก / Optional)* ติดตั้ง **Brave Browser** เพื่อให้ YouTube เปิดผ่าน Brave Shields สำหรับบล็อกโฆษณาอัตโนมัติ (หากไม่ติดตั้ง ระบบจะ fallback ไปใช้ Google Chrome):
+
+```bash
+sudo curl -fsSLo /usr/share/keyrings/brave-browser-archive-keyring.gpg https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg
+echo "deb [signed-by=/usr/share/keyrings/brave-browser-archive-keyring.gpg] https://brave-browser-apt-release.s3.brave.com/ stable main" | sudo tee /etc/apt/sources.list.d/brave-browser-release.list
+sudo apt update && sudo apt install -y brave-browser
+```
+
 เครื่องมือระบบที่ใช้ร่วมกัน (มีมากับ Ubuntu มาตรฐาน):
-- `wpctl` (PipeWire) หรือ `pactl` (PulseAudio fallback)
+- `wpctl` (PipeWire) หรือ `pactl` (PulseAudio fallback) สำหรับ Audio Output & Input
+- `nmcli` (NetworkManager) สำหรับจัดการ Wi-Fi
+- `bluetoothctl` (BlueZ) และ `rfkill` สำหรับจัดการ Bluetooth
 - `systemd-inhibit`
 - `libxdo` / `xdotool` (สำหรับส่งปุ่มควบคุมจากรีโมทมือถือเข้า Chrome)
 
@@ -141,6 +154,8 @@ npm run build:macos
 | `ArrowUp/Down/Left/Right` | เลื่อนสลับ Focus ระหว่างการ์ดแอปและปุ่มควบคุม | หน้า Home Launcher |
 | `Enter` / `Space` | เปิดแอปหรือกดปุ่มที่กำลัง Focus อยู่ | หน้า Home Launcher |
 | `R` | เปิดหน้าต่าง QR Code สำหรับเชื่อมสมาร์ทโฟนเป็นรีโมท | หน้า Home Launcher |
+| `S` | เปิดหน้า System Settings แบบ Full-Screen (Audio / Wi-Fi / Bluetooth / Remote) | หน้า Home Launcher |
+| `Alt+S` | สลับเปิด/ปิด Quick Settings (Full-Screen บน Home หรือ Slide-Over Overlay ทับแอปสตรีมมิ่ง) | **Global** (ใช้ได้ขณะดู YouTube/Netflix) |
 | `F12` หรือ `Alt+Home` | ปิดแอปสตรีมมิ่งที่เปิดอยู่และกลับสู่หน้าหลักทันที | **Global** (ใช้ได้ขณะดู YouTube/Netflix) |
 | `Ctrl+Q` หรือ `Q` | เปิดหน้าต่างยืนยันปิด Smart TV Launcher กลับสู่เดสก์ท็อป | หน้า Home Launcher |
 
@@ -172,7 +187,10 @@ dssi-smart-tv/
 │       ├── config/                 # DSSI_* env validation & centralized constants
 │       ├── commands/               # Separated #[tauri::command] handlers
 │       ├── launcher/               # Chrome kiosk lifecycle, 0700 profile, lock & window focus
-│       ├── audio/                  # PipeWire, PulseAudio & macOS audio modules + sink validation
+│       ├── audio/                  # PipeWire, PulseAudio & macOS audio modules (Output + Input) & validation
+│       ├── network/                # Wi-Fi (`nmcli`) parser, SSID/password validation & zero-secret runner
+│       ├── bluetooth/              # Bluetooth (`bluetoothctl` + `rfkill`) parser & strict MAC validator
+│       ├── overlay/                # OverlayManager (Passive OSD HUD, Dual-Mode Settings & Smart Routing)
 │       ├── inhibitor/              # systemd-inhibit / caffeinate guard
 │       └── remote/                 # Hardened Axum HTTP/WS server, CSPRNG auth, rate limits, QR & key router
 ├── AGENTS.md                       # คู่มือสถาปัตยกรรมและกฎเหล็กสำหรับ AI Coding Agents

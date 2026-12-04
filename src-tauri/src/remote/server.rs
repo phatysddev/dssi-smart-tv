@@ -1,5 +1,6 @@
 use crate::config::{
-    AppConfig, WS_BROADCAST_CAPACITY, WS_MAX_FRAME_BYTES, WS_MAX_MESSAGE_BYTES,
+    AppConfig, MAX_REMOTE_TEXT_INPUT_LEN, WS_BROADCAST_CAPACITY, WS_MAX_FRAME_BYTES,
+    WS_MAX_MESSAGE_BYTES,
 };
 use crate::error::{AppError, AppResult};
 use crate::remote::auth::{
@@ -545,6 +546,17 @@ fn dispatch_client_command(shared: &SharedState, cmd: ClientMessage) {
             shared.bridge.on_mute_toggle();
             shared.broadcast_state();
         }
+        ClientMessage::SettingsToggle => {
+            shared.bridge.on_settings_toggle();
+        }
+        ClientMessage::TextInput { text } => {
+            if !text.is_empty()
+                && text.len() <= MAX_REMOTE_TEXT_INPUT_LEN
+                && !text.chars().any(|c| c.is_control())
+            {
+                shared.bridge.on_text_input(text);
+            }
+        }
         ClientMessage::Launch { app_id } => {
             shared.bridge.on_launch(app_id);
             shared.broadcast_state();
@@ -620,6 +632,8 @@ mod tests {
         mouse_clicks: Mutex<Vec<MouseButton>>,
         mouse_scrolls: Mutex<Vec<i16>>,
         client_counts: Mutex<Vec<usize>>,
+        settings_toggles: Mutex<usize>,
+        text_inputs: Mutex<Vec<String>>,
     }
 
     impl MockBridge {
@@ -635,6 +649,8 @@ mod tests {
                 mouse_clicks: Mutex::new(Vec::new()),
                 mouse_scrolls: Mutex::new(Vec::new()),
                 client_counts: Mutex::new(Vec::new()),
+                settings_toggles: Mutex::new(0),
+                text_inputs: Mutex::new(Vec::new()),
             }
         }
     }
@@ -678,6 +694,14 @@ mod tests {
 
         fn on_mouse_scroll(&self, dy: i16) {
             self.mouse_scrolls.lock().unwrap().push(dy);
+        }
+
+        fn on_settings_toggle(&self) {
+            *self.settings_toggles.lock().unwrap() += 1;
+        }
+
+        fn on_text_input(&self, text: String) {
+            self.text_inputs.lock().unwrap().push(text);
         }
     }
 
@@ -1058,6 +1082,47 @@ mod tests {
         assert!(
             total_pointer > crate::config::WS_CLIENT_MAX_COMMANDS_PER_WINDOW,
             "pointer stream must allow higher throughput than discrete 20/sec bucket, got {total_pointer}"
+        );
+
+        server.shutdown();
+    }
+
+    #[tokio::test]
+    async fn websocket_routes_settings_toggle_and_sanitized_text_input() {
+        let bridge = Arc::new(MockBridge::new());
+        let server = RemoteServer::start_with_options(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            0,
+            4,
+            bridge.clone(),
+        )
+        .unwrap();
+        let info = server.info().unwrap();
+        let good_url = format!("ws://127.0.0.1:{}/ws?t={}", info.port, info.token);
+
+        let (mut ws, _) = connect_async(&good_url).await.unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(2), ws.next()).await;
+
+        ws.send(ClientWsMessage::Text(r#"{"type":"settings_toggle"}"#.into()))
+            .await
+            .unwrap();
+        ws.send(ClientWsMessage::Text(
+            r#"{"type":"text_input","text":"MyWifiKey!"}"#.into(),
+        ))
+        .await
+        .unwrap();
+        // Control chars should be rejected silently
+        ws.send(ClientWsMessage::Text(
+            r#"{"type":"text_input","text":"bad\nkey"}"#.into(),
+        ))
+        .await
+        .unwrap();
+
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert_eq!(*bridge.settings_toggles.lock().unwrap(), 1);
+        assert_eq!(
+            *bridge.text_inputs.lock().unwrap(),
+            vec!["MyWifiKey!".to_string()]
         );
 
         server.shutdown();

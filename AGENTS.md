@@ -11,7 +11,7 @@
 - **เป้าหมาย:** แอปพลิเคชัน Smart TV Launcher (Big Picture Mode / 10-foot UI) บน Ubuntu Linux (พร้อมรองรับ macOS Apple Silicon) สำหรับเปิดใช้งาน YouTube TV, Netflix และ DSSI Music Jukebox แบบเต็มจอเสมือนสมาร์ททีวี พร้อมระบบ **สแกน QR Code ใช้สมาร์ทโฟนเป็นรีโมท (Mobile Web Remote)** ผ่านวง Wi-Fi / LAN เดียวกัน
 - **Frontend:** **Lit** (`LitElement` + Reactive Controllers) + **TypeScript** + **Vite** (และหน้าเว็บ Mobile Remote แบบ Self-contained HTML/CSS/JS เสิร์ฟจาก Rust)
 - **Backend:** **Tauri v2** + **Rust** (รวม Embedded Local HTTP + WebSocket Server ผ่าน `axum` + `tokio`)
-- **Target OS:** Ubuntu Linux เป็นหลัก (`google-chrome-stable`, PipeWire `wpctl` / fallback `pactl`, `systemd-inhibit`, `libxdo`/`xdotool`) และรองรับ macOS Apple Silicon (`aarch64-apple-darwin` ด้วย `osascript`, CoreGraphics FFI, `caffeinate`, `SwitchAudioSource`)
+- **Target OS:** Ubuntu Linux เป็นหลัก (`google-chrome-stable` + optional `brave-browser`, PipeWire `wpctl` / fallback `pactl`, NetworkManager `nmcli`, BlueZ `bluetoothctl` + `rfkill`, `systemd-inhibit`, `libxdo`/`xdotool`) และรองรับ macOS Apple Silicon (`aarch64-apple-darwin` ด้วย `osascript`, CoreGraphics FFI, `caffeinate`, `SwitchAudioSource`)
 
 ---
 
@@ -28,12 +28,14 @@ dssi-smart-tv/
 │   └── prototype/
 │       ├── index.html              # ต้นแบบ UI หน้าจอ TV Launcher + แผ่น QR Code จับคู่รีโมท
 │       └── remote.html             # ต้นแบบ UI หน้าเว็บรีโมทบนสมาร์ทโฟน (Mobile Web Remote)
-├── index.html                      # Entry HTML ของ Tauri WebView
+├── index.html                      # Entry HTML ของ Tauri Main WebView
+├── overlay.html                    # Entry HTML ของ Tauri Transparent Overlay WebView (`label: "overlay"`)
 ├── package.json                    # Vite + Lit + @tauri-apps/api scripts & deps
 ├── tsconfig.json                   # TypeScript config (เปิด experimentalDecorators สำหรับ Lit)
-├── vite.config.ts                  # Vite config สำหรับ Tauri v2
+├── vite.config.ts                  # Vite multi-page config สำหรับ Tauri v2 (`index.html` + `overlay.html`)
 ├── src/
-│   ├── main.ts                     # Entry point โหลด global CSS และ root Lit component
+│   ├── main.ts                     # Entry point โหลด global CSS และ root Lit component (`tv-app`)
+│   ├── overlay-main.ts             # Entry point สำหรับหน้าต่างโปร่งใส (`tv-overlay`)
 │   ├── vite-env.d.ts               # Type definitions สำหรับ import.meta.env.VITE_*
 │   ├── config/
 │   │   └── env.ts                  # Typed reader สำหรับ VITE_* พร้อมค่า default ที่ปลอดภัย
@@ -47,20 +49,25 @@ dssi-smart-tv/
 │   ├── styles/
 │   │   ├── tokens.css              # Design tokens (:root CSS custom properties)
 │   │   ├── global.css              # Global reset, viewport layout และ cursor auto-hide
+│   │   ├── overlay.css             # Transparent reset สำหรับหน้าต่าง overlay
 │   │   └── shared.ts               # Shared Shadow DOM reset (`shadowResetStyles`)
 │   └── components/
-│       ├── tv-app.ts               # Root shell เชื่อม Controllers, IPC และ render overlays
-│       ├── status-bar.ts           # ปุ่ม Remote QR, สถานะเสียง/Audio Sink, ปุ่ม Exit, นาฬิกา
+│       ├── icons.ts                # Crisp Monochrome SVG Icons (`stroke-width: 1.8`, Zero Emoji)
+│       ├── tv-app.ts               # Root shell เชื่อม Controllers, IPC และ render overlays/fullscreen settings
+│       ├── tv-overlay.ts           # Root shell ของหน้าต่างโปร่งใส (`osd-hud` + slide-over `settings-view`)
+│       ├── osd-hud.ts              # Passive OSD HUD Pill มุมขวาบน (ไม่แย่ง Focus)
+│       ├── settings-view.ts        # Dual-Mode System Settings (Full-Screen 2-column & Slide-Over Overlay)
+│       ├── status-bar.ts           # ปุ่ม Remote QR, สถานะเสียง/Audio Sink, ปุ่ม Settings, ปุ่ม Exit, นาฬิกา
 │       ├── app-card.ts             # การ์ดแอปขนาดใหญ่ (YouTube, Netflix, DSSI Music) พร้อม Focus/Loading states
 │       ├── remote-sheet.ts         # แผ่นแสดง QR Code (sandboxed <img data:image/svg+xml>)
 │       ├── audio-sheet.ts          # แผ่นปรับเสียง Mute และสลับช่องสัญญาณออก
 │       ├── exit-dialog.ts          # กล่องยืนยันออกจากโหมดทีวี
 │       └── toast-banner.ts         # แถบแจ้งเตือนสถานะ/ข้อผิดพลาด
 └── src-tauri/
-    ├── Cargo.toml                  # Rust dependencies (tauri v2, global-shortcut, axum, tokio, qrcode, rand)
-    ├── tauri.conf.json             # fullscreen: true, decorations: false, strict CSP, bundle targets
+    ├── Cargo.toml                  # Rust dependencies (tauri v2 + macos-private-api, global-shortcut, axum, tokio, qrcode, rand)
+    ├── tauri.conf.json             # Windows `main` + `overlay` (transparent, alwaysOnTop, focus: false), strict CSP, bundle targets
     ├── capabilities/
-    │   └── default.json            # Least-privilege permissions (allow-listen/unlisten, set-cursor-visible)
+    │   └── default.json            # Least-privilege permissions (`main`, `overlay`: allow-listen/unlisten, set-cursor-visible)
     └── src/
         ├── main.rs                 # Minimal binary entry point
         ├── lib.rs                  # App Builder, config/state registration, global shortcuts & cleanup hooks
@@ -70,7 +77,10 @@ dssi-smart-tv/
         ├── commands/
         │   ├── mod.rs
         │   ├── app_commands.rs     # launch_app, close_active_app, get_active_app
-        │   ├── audio_commands.rs   # get_audio_status, set_volume, set_mute, set_audio_sink
+        │   ├── audio_commands.rs   # get_audio_status, set_volume/mute/sink, set_input_volume/mute/source
+        │   ├── network_commands.rs # get_wifi_status, set_wifi_enabled, connect_wifi, disconnect_wifi
+        │   ├── bluetooth_commands.rs # get_bluetooth_status, set_bluetooth_power, scan/connect/disconnect
+        │   ├── overlay_commands.rs # toggle_settings, close_overlay_settings
         │   ├── remote_commands.rs  # get_remote_info, regenerate_remote_token
         │   └── system_commands.rs  # quit_launcher & cleanup_all
         ├── launcher/
@@ -84,11 +94,17 @@ dssi-smart-tv/
         │   └── assets/
         │       └── netflix_spatial_nav.js # สคริปต์ 2D Spatial Navigation, Modal Trap & Skip/Next สำหรับ Netflix
         ├── audio/
-        │   ├── mod.rs              # Public API, strict `sink_id` whitelist validation & command runner
-        │   ├── types.rs            # `AudioSink`, `AudioStatus`, `classify_sink_short`
-        │   ├── pipewire.rs         # Linux PipeWire (`wpctl`) runner & parser
-        │   ├── pulseaudio.rs       # Linux PulseAudio (`pactl`) fallback runner & parser
-        │   └── macos.rs            # macOS (`osascript` + `SwitchAudioSource`) runner & parser
+        │   ├── mod.rs              # Public API, strict `sink_id`/`source_id` whitelist validation & command runner
+        │   ├── types.rs            # `AudioSink`, `AudioStatus` (Output + Input), `classify_sink_short`, `classify_source_short`
+        │   ├── pipewire.rs         # Linux PipeWire (`wpctl`) runner & parser (Sinks + Sources)
+        │   ├── pulseaudio.rs       # Linux PulseAudio (`pactl`) fallback runner & parser (Sinks + Sources)
+        │   └── macos.rs            # macOS (`osascript` + `SwitchAudioSource`) runner & parser (Output + Input)
+        ├── network/
+        │   └── mod.rs              # Wi-Fi (`nmcli`) parser, SSID/password validation & zero-secret-logging runner
+        ├── bluetooth/
+        │   └── mod.rs              # Bluetooth (`bluetoothctl` + `rfkill`) parser & strict MAC address validator
+        ├── overlay/
+        │   └── mod.rs              # `OverlayManager`: non-focusing Passive OSD HUD, Dual-Mode Settings & Smart Remote Routing
         ├── inhibitor/
         │   └── mod.rs              # Sleep inhibition (`systemd-inhibit` / `caffeinate -d -i`)
         └── remote/
@@ -100,7 +116,7 @@ dssi-smart-tv/
             ├── qr.rs               # Offline SVG QR Code generator
             ├── input_router.rs     # Type-safe OS key & mouse synthesis (cached `libxdo`/`xdotool` / macOS `osascript` + CoreGraphics FFI)
             └── assets/
-                └── remote_ui.html  # หน้าเว็บ Mobile Web Remote (D-Pad + Precision Trackpad Cursor) แบบฝังในไบนารี (`include_str!`)
+                └── remote_ui.html  # หน้าเว็บ Mobile Web Remote (D-Pad, Precision Cursor, Settings & Wi-Fi Password Input) แบบฝังในไบนารี (`include_str!`)
 ```
 
 ---
@@ -113,37 +129,47 @@ dssi-smart-tv/
    - `DSSI_*` อ่านเฉพาะฝั่ง Rust ตอนรันและ**ต้องถูกลบออกจาก Environment ของโปรเซสลูก** (`sanitize_child_env`) ก่อน `spawn` Chrome หรือคำสั่ง OS ใดๆ
    - ห้ามใส่ Token, รหัสผ่าน หรือ Secret ใดๆ ใน `VITE_*` เด็ดขาด
 
-### 3.2 Process Management (`google-chrome-stable`)
-1. **Single Active App Guarantee (`FR-2.1`):** เก็บสถานะโปรเซส Chrome ไว้ใน `AppLauncher` พร้อม `op_lock` ป้องกัน Race Condition และปิดโปรเซสเก่าให้จบก่อนเปิดแอปใหม่เสมอ
-2. **Isolated Chrome Profile (`0700`) (`FR-2.4`):**
-   - บังคับส่ง `--user-data-dir=<HOME>/.local/share/smarttv-launcher/chrome-profile` (หรือ `DSSI_CHROME_PROFILE_DIR`) พร้อมตั้งสิทธิ์ Unix `0o700` และตรวจสอบล้าง `SingletonLock` ที่ตายแล้วก่อนเปิดเสมอ
-   - บน Linux (`#[cfg(target_os = "linux")]`) ให้แนบ `--password-store=basic` ใน `build_chrome_args` เสมอ เพื่อป้องกัน `gnome-keyring-daemon` / `gcr-prompter` เด้งถามรหัสผ่านทับหน้าจอ Kiosk บนบัญชี auto-login หรือไม่มีรหัสผ่าน
+### 3.2 Process Management (Hybrid Browser: Brave for YouTube + Chrome for Netflix/Music)
+1. **Single Active App Guarantee (`FR-2.1`):** เก็บสถานะโปรเซสเบราว์เซอร์ไว้ใน `AppLauncher` พร้อม `op_lock` ป้องกัน Race Condition และปิดโปรเซสเก่าให้จบก่อนเปิดแอปใหม่เสมอ (รวมถึงสลับระหว่าง Brave <-> Chrome)
+2. **Hybrid Browser Selection & Isolated `0700` Profiles (`FR-2.2`, `FR-2.3`, `FR-2.4`, `FR-2.5`):**
+   - ใช้ `resolve_browser_for_app` เลือกเอนจิน:
+     - **YouTube:** ใช้ **Brave Browser** (`DSSI_BRAVE_BIN` -> `brave-browser` / `brave-browser-stable`) พร้อมโปรไฟล์แยก `brave-profile` (หรือ `DSSI_BRAVE_PROFILE_DIR`) เพื่อใช้ Brave Shields บล็อกโฆษณา และ **Fallback กลับไป Google Chrome อัตโนมัติ** หากไม่ได้ติดตั้ง Brave
+     - **Netflix & DSSI Music:** บังคับใช้ **Google Chrome** เสมอ (`DSSI_CHROME_BIN` -> `google-chrome-stable` / `google-chrome`) พร้อมโปรไฟล์แยก `chrome-profile` (หรือ `DSSI_CHROME_PROFILE_DIR`) เพื่อรักษา Widevine DRM และ CDP/Kiosk ให้เสถียร 100%
+   - ทุกโปรไฟล์ต้องตั้งสิทธิ์ Unix `0o700` และตรวจสอบล้าง `SingletonLock` ที่ตายแล้วก่อนเปิดเสมอ
+   - บน Linux (`#[cfg(target_os = "linux")]`) ให้แนบ `--password-store=basic` ใน `build_browser_args` เสมอ เพื่อป้องกัน `gnome-keyring-daemon` / `gcr-prompter` เด้งถามรหัสผ่านทับหน้าจอ Kiosk บนบัญชี auto-login หรือไม่มีรหัสผ่าน
 3. **App-Specific URLs, Flags & User-Agent (`FR-2.2`, `FR-2.3`, `FR-2.4`, `FR-2.5`):**
-   - **YouTube:** เปิด `https://www.youtube.com/tv` พร้อม Smart TV User-Agent
-   - **Netflix:** เปิด `https://www.netflix.com` โดย **ไม่ปลอม UA** เพื่อรักษา Widevine DRM และเมื่อ `DSSI_NETFLIX_SPATIAL_NAV=true` ให้เปิด `--remote-debugging-port=0` (เฉพาะ Loopback `127.0.0.1` ผ่าน `DevToolsActivePort` ในโปรไฟล์ `0700` ห้ามเปิด `--remote-allow-origins`) เพื่อฉีด Spatial Navigation เฉพาะ `https://*.netflix.com/*` เท่านั้น
-   - **DSSI Music (`music`):** เปิด `http://<LAN_IP>:<DSSI_MUSIC_PORT>/tv` (จาก `detect_local_ipv4()` ห้ามใช้ `127.0.0.1` เพื่อให้ QR Code บนจอทีวีสแกนจากมือถือได้จริง) หรือ `<DSSI_MUSIC_URL>/tv` (ต้องผ่านการ validate เฉพาะ `http://` / `https://` ป้องกัน scheme injection) โดย **ไม่ปลอม UA** และ **ไม่เปิด `--remote-debugging-port`**; ตรวจสุขภาพ `127.0.0.1:<PORT>/api/health` ก่อนและ auto-start `.venv/bin/uvicorn` เมื่อ `DSSI_MUSIC_AUTO_START=true` (พร้อม `sanitize_child_env`, `process_group(0)` และ `PR_SET_PDEATHSIG` ผ่าน `launcher::spawner::spawn_managed_child`) พร้อมสั่งพัก `mpv` / ปิด `uvicorn` ที่ spawn เองทันทีเมื่อออกจากแอปเพื่อกันเสียงตีกัน
+   - แนบเฉพาะ Low-Overhead Kiosk Flags ที่ปลอดภัย (`--disable-sync`, `--disable-default-apps`, `--no-pings`, `--disable-breakpad`) โดย**ห้ามปิด Hardware Video Decoding** และ**ห้ามใส่ flag ที่กระทบ Widevine CDM / EME DRM**
+   - แนบ `--disable-background-networking` เฉพาะเมื่อรัน `BrowserKind::Chrome` เท่านั้น; **ห้ามแนบ `--disable-background-networking` เมื่อรัน `BrowserKind::Brave`** เพื่อให้ Brave Shields ดาวน์โหลดและอัปเดต Adblock Filter Lists สำหรับ YouTube ได้อัตโนมัติ
+   - **YouTube:** เปิด `https://www.youtube.com/tv` พร้อม Smart TV User-Agent (รันบน Brave เมื่อติดตั้งไว้ หรือ Chrome fallback)
+   - **Netflix:** เปิด `https://www.netflix.com` บน **Google Chrome** โดย **ไม่ปลอม UA** เพื่อรักษา Widevine DRM และเมื่อ `DSSI_NETFLIX_SPATIAL_NAV=true` ให้เปิด `--remote-debugging-port=0` (เฉพาะ Loopback `127.0.0.1` ผ่าน `DevToolsActivePort` ในโปรไฟล์ `0700` ห้ามเปิด `--remote-allow-origins`) เพื่อฉีด Spatial Navigation เฉพาะ `https://*.netflix.com/*` เท่านั้น
+   - **DSSI Music (`music`):** เปิด `http://<LAN_IP>:<DSSI_MUSIC_PORT>/tv` บน **Google Chrome** (จาก `detect_local_ipv4()` ห้ามใช้ `127.0.0.1` เพื่อให้ QR Code บนจอทีวีสแกนจากมือถือได้จริง) หรือ `<DSSI_MUSIC_URL>/tv` (ต้องผ่านการ validate เฉพาะ `http://` / `https://` ป้องกัน scheme injection) โดย **ไม่ปลอม UA** และ **ไม่เปิด `--remote-debugging-port`**; ตรวจสุขภาพ `127.0.0.1:<PORT>/api/health` ก่อนและ auto-start `.venv/bin/uvicorn` เมื่อ `DSSI_MUSIC_AUTO_START=true` (พร้อม `sanitize_child_env`, `process_group(0)` และ `PR_SET_PDEATHSIG` ผ่าน `launcher::spawner::spawn_managed_child`) พร้อมสั่งพัก `mpv` / ปิด `uvicorn` ที่ spawn เองทันทีเมื่อออกจากแอปเพื่อกันเสียงตีกัน
 4. **Linux `PR_SET_PDEATHSIG` Thread-Lifetime Safety (`NFR-3`):**
    - โปรเซสลูกบน Linux ที่ตั้งค่า `PR_SET_PDEATHSIG` (`Chrome`, `uvicorn`, `systemd-inhibit`) **ต้อง** spawn ผ่าน `launcher::spawner::spawn_managed_child` (ซึ่งรันบน Dedicated Process-Lifetime OS Thread `dssi-proc-spawner`) เท่านั้น ห้ามเรียก `cmd.spawn()` พร้อม `PR_SET_PDEATHSIG` จาก Tokio `spawn_blocking` หรือ worker thread ชั่วคราวโดยตรง เพราะ Kernel จะผูก `PDEATHSIG` กับ `TID` ของเธรดผู้เรียกและส่ง `SIGTERM` ฆ่าโปรเซสลูกทันทีเมื่อเธรดนั้นหมดอายุ
-5. **Graceful Kill & External Exit Detection (`FR-2.6`):** ส่ง `SIGTERM` ก่อน (fallback `SIGKILL` ทั้ง Process Group) พร้อม Background Watcher คอย `wait()` ตรวจจับการปิดจากภายนอก (และพัก/ปิด DSSI Music หากปิดจากภายนอก)
+5. **Graceful Kill, WebKitGTK Background Suspension & Focus Restoration (`FR-2.6`):**
+   - เมื่อเปิด Chrome สำเร็จ ให้เรียก `hide_main_window_if_active` ซ่อนหน้าต่างหลัก (`window.hide()`) หลังหน่วงสั้นๆ (`WINDOW_HIDE_AFTER_LAUNCH_DELAY`) พร้อมตรวจ `generation` ทั้งก่อนและใน `run_on_main_thread` เพื่อหยุดการเรนเดอร์ WebKitGTK เบื้องหลัง (รวมถึงหยุด CSS animations / timers ฝั่ง Frontend เมื่อ `activeApp !== null || document.hidden`)
+   - เมื่อปิด Chrome หรือกด `F12` / `Alt+Home` / `Home` บนรีโมท (หรือสลับแอปไม่สำเร็จ) ให้ส่ง `SIGTERM` ก่อน (fallback `SIGKILL` ทั้ง Process Group) พร้อม Background Watcher คอย `wait()` ตรวจจับการปิดจากภายนอก และคืนหน้าต่างหลักผ่าน `focus_main_window` (`show()`, `unminimize()`, `set_fullscreen(true)`, `set_focus()`)
 
 ### 3.3 Global Shortcuts & Keyboard Navigation
-1. **ห้ามดักปุ่ม `ESC` เป็น Global Shortcut เด็ดขาด (`FR-2.5`):** ลงทะเบียน Global Shortcut เฉพาะ `F12` และ `Alt+Home` เท่านั้น
-2. **Local Shortcuts บนหน้า Home (`FR-1.5`, `FR-4.2`):** ปุ่ม `Q` / `Ctrl+Q` และ `R` ต้องทำงานเฉพาะผ่าน `SpatialNavController` เมื่อหน้าต่าง Launcher มี Focus เท่านั้น
-3. **10-Foot Spatial Navigation & Shadow DOM Safety (`FR-1.3`, `NFR-2`):** ทุก Lit Component ต้องใช้ `shadowResetStyles` และแยก Navigation/Cursor logic ไว้ใน Reactive Controllers
+1. **ห้ามดักปุ่ม `ESC` เป็น Global Shortcut เด็ดขาด (`FR-2.5`):** ลงทะเบียน Global Shortcut เฉพาะ `F12`, `Alt+Home` (กลับหน้าหลัก) และ `Alt+S` (สลับเปิด/ปิด Dual-Mode Settings) เท่านั้น
+2. **Local Shortcuts บนหน้า Home (`FR-1.5`, `FR-4.2`):** ปุ่ม `Q` / `Ctrl+Q`, `R` และ `S` ต้องทำงานเฉพาะผ่าน `SpatialNavController` เมื่อหน้าต่าง Launcher มี Focus เท่านั้น
+3. **10-Foot Spatial Navigation & Shadow DOM Safety (`FR-1.3`, `NFR-2`):** ทุก Lit Component ต้องใช้ `shadowResetStyles`, ห้ามใช้ Emoji ใน UI (ใช้เฉพาะ SVG `stroke-width: 1.8` โทน Monochrome) และแยก Navigation/Cursor logic ไว้ใน Reactive Controllers
+4. **OSD Passive HUD Focus Safety (`FR-3.4`):** ขณะแสดงแค่ Passive OSD HUD หน้าต่าง `"overlay"` ต้องตั้ง `set_ignore_cursor_events(true)` และ `set_focusable(false)` ห้ามเรียก `set_focus()` แย่งคีย์บอร์ดจาก Chrome และต้องเรียก `window.hide()` ทันทีเมื่อครบเวลาแสดงผล
 
 ### 3.4 High-Security Hardening Standards
 1. **Strict Tauri CSP & Least-Privilege Capabilities:**
    - **ห้ามใช้ `"csp": null` ใน `src-tauri/tauri.conf.json` เด็ดขาด**
-   - `src-tauri/capabilities/default.json` ต้องเปิดเฉพาะสิทธิ์ที่ Frontend เรียกจริง (`core:event:allow-listen`, `core:event:allow-unlisten`, `core:window:allow-set-cursor-visible`)
-2. **No `unsafeSVG` on Frontend:** ใน `remote-sheet.ts` ให้เรนเดอร์ QR Code SVG ผ่าน `<img src="data:image/svg+xml;charset=utf-8,..." />` เท่านั้น ห้ามใช้ `unsafeSVG` ฉีด SVG ดิบลง DOM
+   - `src-tauri/capabilities/default.json` ต้องเปิดเฉพาะสิทธิ์ที่ Frontend เรียกจริง (`core:event:allow-listen`, `core:event:allow-unlisten`, `core:window:allow-set-cursor-visible`) สำหรับ `"main"` และ `"overlay"`
+2. **No `unsafeSVG` on Frontend:** ใน `remote-sheet.ts` และ `settings-view.ts` ให้เรนเดอร์ QR Code SVG ผ่าน `<img src="data:image/svg+xml;charset=utf-8,..." />` เท่านั้น ห้ามใช้ `unsafeSVG` ฉีด SVG ดิบลง DOM
 3. **Mobile Web Remote & WebSocket Security (`src-tauri/src/remote/`):**
    - สร้าง Session Token (10 ตัวอักษร) ด้วย `OsRng` (CSPRNG) และเปรียบเทียบด้วย `constant_time_eq` เท่านั้น
    - ตรวจสอบ `Host` header (ป้องกัน DNS Rebinding) และ `Origin` header บน `/ws` (ป้องกัน CSWSH)
    - แนบ Security Headers (`Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`) บน `GET /`
-   - บังคับใช้ `max_message_size(1024)` / `max_frame_size(1024)`, Connection Cap (`DSSI_REMOTE_MAX_CLIENTS`), Per-IP HTTP `429` Brute-Force Rate Limiter, และ Per-Client Command Throttling แบบแยก Bucket (Discrete commands ≤ 20/sec และ Pointer stream `mouse_move`/`mouse_scroll` ≤ 90/sec)
+   - บังคับใช้ `max_message_size(1024)` / `max_frame_size(1024)`, Connection Cap (`DSSI_REMOTE_MAX_CLIENTS`), Per-IP HTTP `429` Brute-Force Rate Limiter, Per-Client Command Throttling แบบแยก Bucket (Discrete commands ≤ 20/sec และ Pointer stream `mouse_move`/`mouse_scroll` ≤ 90/sec), และ Smart Remote Routing ที่แยกคำสั่งเข้า `"overlay"` เมื่อ Quick Settings เปิดอยู่
 4. **Subprocess & Command Injection Prevention:**
-   - แปลงคำสั่ง WebSocket เป็น strict serde enum (`NavKey`, `LaunchAppId`, `MouseButton`) และบังคับ Clamp ค่า `MouseMove` (`-250..=250`) / `MouseScroll` (`-15..=15`) ห้ามส่ง `String` ดิบไปยัง `libxdo`/`xdotool`/`osascript`/CoreGraphics FFI
-   - ตรวจสอบ `sink_id` ใน `audio::set_audio_sink` ด้วย Whitelist (Linux: `[A-Za-z0-9_.:-]`, ยาว ≤ 128, ห้ามขึ้นต้นด้วย `-`) ป้องกัน Flag/Argument Injection 100%
+   - แปลงคำสั่ง WebSocket เป็น strict serde enum (`NavKey`, `LaunchAppId`, `MouseButton`, `ClientMessage`) และบังคับ Clamp ค่า `MouseMove` (`-250..=250`) / `MouseScroll` (`-15..=15`) / `TextInput` (≤ 128 bytes, ห้ามมี control chars) ห้ามส่ง `String` ดิบไปยัง `libxdo`/`xdotool`/`osascript`/CoreGraphics FFI
+   - ตรวจสอบ `sink_id` / `source_id` ใน `audio::*` ด้วย Whitelist (Linux: `[A-Za-z0-9_.:-]`, ยาว ≤ 128, ห้ามขึ้นต้นด้วย `-`) ป้องกัน Flag/Argument Injection 100%
+   - ตรวจสอบ `SSID` ใน `network::*` ห้ามขึ้นต้นด้วย `-` หรือมี control characters, ห้ามรันผ่าน `sh -c`, และ **ห้าม log รหัสผ่าน Wi-Fi ออก stdout/stderr เด็ดขาด**
+   - ตรวจสอบ `mac` ใน `bluetooth::*` ด้วยรูปแบบ `^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$` เท่านั้นก่อนส่งเข้า `bluetoothctl`
 
 ### 3.5 OS Integration & Clean Shutdown (`FR-3.1`, `FR-3.2`, `NFR-3`)
 - ดักจับทั้ง `quit_launcher`, `WindowEvent::Destroyed` และ `RunEvent::Exit` เพื่อปิด Chrome, โปรเซส `dssi-music` (`uvicorn`/`mpv`) ที่ Launcher เป็นคน spawn, `systemd-inhibit`/`caffeinate` และ `RemoteServer` อย่างสะอาด
@@ -159,6 +185,20 @@ dssi-smart-tv/
 - `set_volume({ volume: u8 }) -> Result<(), String>`
 - `set_mute({ muted: bool }) -> Result<(), String>`
 - `set_audio_sink({ sinkId: String }) -> Result<(), String>`
+- `set_input_volume({ volume: u8 }) -> Result<(), String>`
+- `set_input_mute({ muted: bool }) -> Result<(), String>`
+- `set_audio_source({ sourceId: String }) -> Result<(), String>`
+- `get_wifi_status({ rescan?: bool }) -> Result<WifiStatus, String>`
+- `set_wifi_enabled({ enabled: bool }) -> Result<(), String>`
+- `connect_wifi({ ssid: String, password?: String }) -> Result<(), String>`
+- `disconnect_wifi({ ssid: String }) -> Result<(), String>`
+- `get_bluetooth_status() -> Result<BluetoothStatus, String>`
+- `set_bluetooth_power({ powered: bool }) -> Result<(), String>`
+- `scan_bluetooth_devices() -> Result<BluetoothStatus, String>`
+- `connect_bluetooth_device({ mac: String }) -> Result<(), String>`
+- `disconnect_bluetooth_device({ mac: String }) -> Result<(), String>`
+- `toggle_settings() -> Result<(), String>`
+- `close_overlay_settings() -> Result<(), String>`
 - `get_remote_info() -> Result<RemoteServerInfo, String>`
   - โครงสร้าง `RemoteServerInfo`: `{ url: String, qrSvg: String, ip: String, port: u16, token: String, connectedCount: usize }`
 - `regenerate_remote_token() -> Result<RemoteServerInfo, String>`
@@ -168,6 +208,10 @@ dssi-smart-tv/
   - `remote-clients-changed`: `{ connectedCount: usize }`
   - `remote-command`: `{ action: "up" | "down" | "left" | "right" | "select" | "back" | "home" | "play_pause" }`
   - `audio-state-changed`: `AudioStatus`
+  - `osd-hud`: `{ kind: "volume" | "mute" | "sink" | "remote" | "play_pause", volume: u8, muted: bool, label: string }`
+  - `overlay-settings-changed`: `{ open: bool }`
+  - `settings-toggle`: `()`
+  - `remote-text-input`: `{ text: string }`
 
 ---
 

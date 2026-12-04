@@ -994,6 +994,108 @@
       transform: translateX(-50%) translateY(0);
     }
 
+    /* Passive OSD HUD Pill (top-right over streaming apps) */
+    .osd-hud {
+      position: fixed;
+      top: 28px;
+      right: 32px;
+      z-index: 95;
+      min-width: 240px;
+      height: 56px;
+      padding: 0 20px;
+      border-radius: 999px;
+      background: rgba(18, 18, 22, 0.9);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      box-shadow: 0 20px 52px rgba(0, 0, 0, 0.65);
+      backdrop-filter: blur(28px);
+      -webkit-backdrop-filter: blur(28px);
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      color: var(--text-1);
+      pointer-events: none;
+      opacity: 0;
+      transform: translateY(-10px) scale(0.97);
+      transition: opacity 220ms ease, transform 240ms var(--ease-out);
+    }
+    .osd-hud.is-visible { opacity: 1; transform: translateY(0) scale(1); }
+    .osd-track { flex: 1; min-width: 100px; height: 5px; border-radius: 999px; background: rgba(255,255,255,0.14); overflow: hidden; }
+    .osd-fill { height: 100%; border-radius: 999px; background: #f5f5f7; transition: width 140ms ease; }
+    .osd-val { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+    /* Dual-Mode System Settings Prototype */
+    .settings-fs {
+      position: fixed;
+      inset: 0;
+      z-index: 65;
+      background: #08080a;
+      color: #f5f5f7;
+      display: flex;
+      flex-direction: column;
+      padding: clamp(28px, 4vh, 48px) clamp(36px, 5vw, 76px);
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+      transition: opacity 220ms ease, visibility 0s linear 220ms;
+    }
+    .settings-fs.is-open { opacity: 1; visibility: visible; pointer-events: auto; transition: opacity 220ms ease, visibility 0s linear 0s; }
+    .settings-fs.is-overlay {
+      inset: 20px 20px 20px auto;
+      width: min(420px, calc(100vw - 40px));
+      border-radius: 26px;
+      background: rgba(20, 20, 24, 0.92);
+      border: 1px solid rgba(255, 255, 255, 0.11);
+      backdrop-filter: blur(28px);
+      -webkit-backdrop-filter: blur(28px);
+      padding: 24px;
+    }
+    .settings-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 18px;
+      margin-bottom: 20px;
+      border-bottom: 1px solid var(--hairline);
+    }
+    .settings-body {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 260px 1fr;
+      gap: 36px;
+    }
+    .settings-fs.is-overlay .settings-body {
+      grid-template-columns: 1fr;
+      gap: 16px;
+    }
+    .settings-cats { display: flex; flex-direction: column; gap: 8px; }
+    .settings-fs.is-overlay .settings-cats { flex-direction: row; }
+    .settings-cat {
+      padding: 14px 18px;
+      border-radius: 14px;
+      background: #121215;
+      border: 1px solid var(--hairline);
+      color: var(--text-2);
+      font-family: inherit;
+      font-size: 15px;
+      font-weight: 500;
+      text-align: left;
+      cursor: pointer;
+    }
+    .settings-cat.is-active { background: #f5f5f7; color: #08080a; border-color: #f5f5f7; font-weight: 600; }
+    .settings-list { display: flex; flex-direction: column; gap: 10px; overflow-y: auto; }
+    .settings-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 16px;
+      border-radius: 14px;
+      background: #121215;
+      border: 1px solid var(--hairline);
+      font-size: 15px;
+      font-variant-numeric: tabular-nums;
+    }
+
     @media (max-width: 780px) {
       .app-row {
         grid-template-columns: 1fr;
@@ -1037,6 +1139,15 @@
           </svg>
           <span id="audioVolLabel">70%</span>
           <span class="sub-label" id="audioSinkShort">HDMI</span>
+        </button>
+
+        <!-- Settings Pill -->
+        <button class="pill-btn" id="btnSettings" type="button" aria-label="Settings">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l-.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+          <span>ตั้งค่า</span>
         </button>
 
         <!-- FR-1.5 Exit Button -->
@@ -1105,6 +1216,7 @@
       <div class="hint-group">
         <span class="hint"><span class="key">F12</span> กลับหน้าหลัก</span>
         <span class="hint"><span class="key">R</span> รีโมท</span>
+        <span class="hint"><span class="key">S</span> ตั้งค่า</span>
         <span class="hint"><span class="key">Q</span> ออก</span>
       </div>
       <div class="hint-group">
@@ -1216,6 +1328,31 @@
     <p>กลับสู่หน้าจอเดสก์ท็อปแล้ว</p>
     <button class="pill-btn is-focused" id="btnReopen" type="button">เปิด DSSI TV</button>
   </div>
+
+  <!-- Passive OSD HUD & Dual-Mode Settings Prototype -->
+  <div class="osd-hud" id="osdHud" role="status" aria-live="polite">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+      <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+    </svg>
+    <div class="osd-track"><div class="osd-fill" id="osdFill" style="width: 70%;"></div></div>
+    <span class="osd-val" id="osdVal">70%</span>
+  </div>
+
+  <section class="settings-fs" id="settingsView" role="dialog" aria-label="System Settings">
+    <header class="settings-head">
+      <h2 id="settingsTitle" style="font-size: 22px; font-weight: 600;">ตั้งค่าระบบ</h2>
+      <button class="pill-btn" id="btnCloseSettings" type="button">Esc ปิด</button>
+    </header>
+    <div class="settings-body">
+      <nav class="settings-cats" id="settingsCats">
+        <button class="settings-cat is-active" data-stab="audio" type="button">เสียง</button>
+        <button class="settings-cat" data-stab="wifi" type="button">Wi-Fi</button>
+        <button class="settings-cat" data-stab="bluetooth" type="button">Bluetooth</button>
+      </nav>
+      <div class="settings-list" id="settingsList"></div>
+    </div>
+  </section>
 
   <div class="toast" id="toast"></div>
 
@@ -1469,6 +1606,7 @@
       // Elements
       const btnRemote = document.getElementById("btnRemote");
       const btnAudio = document.getElementById("btnAudio");
+      const btnSettings = document.getElementById("btnSettings");
       const btnExit = document.getElementById("btnExit");
       const topbarRemoteDot = document.getElementById("topbarRemoteDot");
       const topbarRemoteCount = document.getElementById("topbarRemoteCount");
@@ -1524,9 +1662,18 @@
       const exitedView = document.getElementById("exitedView");
       const btnReopen = document.getElementById("btnReopen");
       const toastEl = document.getElementById("toast");
+      const osdHud = document.getElementById("osdHud");
+      const osdFill = document.getElementById("osdFill");
+      const osdVal = document.getElementById("osdVal");
+      const settingsView = document.getElementById("settingsView");
+      const settingsTitle = document.getElementById("settingsTitle");
+      const settingsList = document.getElementById("settingsList");
+      const btnCloseSettings = document.getElementById("btnCloseSettings");
+      let settingsTab = "audio";
+      let osdTimer = null;
 
       const grid = [
-        [btnRemote, btnAudio, btnExit],
+        [btnRemote, btnAudio, btnSettings, btnExit],
         [cardYoutube, cardNetflix, cardMusic],
       ];
 
@@ -1764,6 +1911,52 @@
       });
 
       // Overlays
+      function showOsdHud(vol, muted) {
+        osdFill.style.width = `${muted ? 0 : vol}%`;
+        osdVal.textContent = muted ? "ปิดเสียง" : `${vol}%`;
+        osdHud.classList.add("is-visible");
+        clearTimeout(osdTimer);
+        osdTimer = setTimeout(() => osdHud.classList.remove("is-visible"), 1800);
+      }
+
+      function renderSettingsProto() {
+        document.querySelectorAll("[data-stab]").forEach((btn) => {
+          btn.classList.toggle("is-active", btn.getAttribute("data-stab") === settingsTab);
+        });
+        if (settingsTab === "audio") {
+          settingsList.innerHTML = `
+            <div class="settings-row"><span>ระดับเสียง Output</span><span>${state.audio.muted ? "ปิดเสียง" : state.audio.volume + "%"}</span></div>
+            <div class="settings-row"><span>ช่องสัญญาณออก</span><span>HDMI / DisplayPort</span></div>
+            <div class="settings-row"><span>ไมโครโฟน (Input)</span><span>Built-in Mic · 70%</span></div>
+          `;
+        } else if (settingsTab === "wifi") {
+          settingsList.innerHTML = `
+            <div class="settings-row"><span>Wi-Fi</span><span>เชื่อมต่ออยู่</span></div>
+            <div class="settings-row"><span>DSSI-Home-5G</span><span>88%</span></div>
+            <div class="settings-row"><span>Guest-LAN</span><span>62%</span></div>
+          `;
+        } else {
+          settingsList.innerHTML = `
+            <div class="settings-row"><span>Bluetooth</span><span>เปิดใช้งาน</span></div>
+            <div class="settings-row"><span>HK Onyx Studio 7</span><span>เชื่อมต่ออยู่</span></div>
+          `;
+        }
+      }
+
+      function openSettings() {
+        const isApp = Boolean(state.activeApp);
+        state.overlay = "settings";
+        settingsView.classList.toggle("is-overlay", isApp);
+        settingsTitle.textContent = isApp ? "ตั้งค่าด่วน" : "ตั้งค่าระบบ";
+        settingsView.classList.add("is-open");
+        renderSettingsProto();
+      }
+
+      function toggleSettings() {
+        if (state.overlay === "settings") closeOverlays();
+        else openSettings();
+      }
+
       function closeOverlays() {
         state.overlay = null;
         scrim.classList.remove("is-open");
@@ -1771,6 +1964,7 @@
         protoBar.classList.remove("is-visible");
         audioSheet.classList.remove("is-open");
         exitDialog.classList.remove("is-open");
+        settingsView.classList.remove("is-open");
         renderFocus();
       }
 
@@ -1944,6 +2138,17 @@
         e.stopPropagation();
         if (!state.launching) openAudio();
       });
+      btnSettings.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (!state.launching) openSettings();
+      });
+      btnCloseSettings.addEventListener("click", closeOverlays);
+      document.querySelectorAll("[data-stab]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          settingsTab = btn.getAttribute("data-stab");
+          renderSettingsProto();
+        });
+      });
       btnExit.addEventListener("click", (e) => {
         e.stopPropagation();
         if (!state.launching) openExit();
@@ -2070,6 +2275,11 @@
           return;
         }
 
+        if (state.overlay === "settings") {
+          if (keyName === "Escape") closeOverlays();
+          return;
+        }
+
         if (state.overlay === "exit") {
           if (keyName === "Escape") {
             closeOverlays();
@@ -2153,9 +2363,15 @@
           if (map[msg.key]) dispatchNavigationKey(map[msg.key]);
         } else if (msg.type === "volume") {
           setVolume(state.audio.volume + (Number(msg.delta) || 0));
+          showOsdHud(state.audio.volume, state.audio.muted);
         } else if (msg.type === "mute_toggle") {
           state.audio.muted = !state.audio.muted;
           renderAudio();
+          showOsdHud(state.audio.volume, state.audio.muted);
+        } else if (msg.type === "settings_toggle") {
+          toggleSettings();
+        } else if (msg.type === "text_input") {
+          showToast("รับข้อความจากรีโมทมือถือแล้ว");
         } else if (msg.type === "launch" && (msg.appId === "youtube" || msg.appId === "netflix" || msg.appId === "music")) {
           launchApp(msg.appId);
         }
@@ -2172,6 +2388,12 @@
           return;
         }
 
+        if (e.altKey && e.key.toLowerCase() === "s") {
+          e.preventDefault();
+          toggleSettings();
+          return;
+        }
+
         if (!state.activeApp && !state.overlay && !state.launching && !exitedView.classList.contains("is-active")) {
           if ((e.ctrlKey && e.key.toLowerCase() === "q") || (!e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === "q")) {
             e.preventDefault();
@@ -2181,6 +2403,11 @@
           if (!e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === "r") {
             e.preventDefault();
             openRemoteModal();
+            return;
+          }
+          if (!e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === "s") {
+            e.preventDefault();
+            openSettings();
             return;
           }
         }

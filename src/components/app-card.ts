@@ -1,4 +1,4 @@
-import { LitElement, css, html } from "lit";
+import { LitElement, css, html, nothing } from "lit";
 import { customElement, property } from "lit/decorators.js";
 import { shadowResetStyles } from "../styles/shared.ts";
 import type { AppId } from "../types/index.ts";
@@ -16,6 +16,9 @@ export class AppCard extends LitElement {
 
   @property({ type: Boolean })
   locked = false;
+
+  @property({ type: Boolean })
+  paused = false;
 
   static styles = [
     shadowResetStyles,
@@ -160,7 +163,17 @@ export class AppCard extends LitElement {
         border-radius: 50%;
         border: 2.5px solid rgba(255, 255, 255, 0.16);
         border-top-color: #ffffff;
+      }
+
+      .app-tile.is-launching:not(.is-paused) .ring-spinner {
         animation: spin 750ms linear infinite;
+      }
+
+      .app-tile.is-paused,
+      .app-tile.is-paused *,
+      .app-tile.is-paused::before {
+        animation: none !important;
+        transition: none !important;
       }
 
       @keyframes spin {
@@ -227,6 +240,7 @@ export class AppCard extends LitElement {
       this.focused ? "is-focused" : "",
       this.launching ? "is-launching" : "",
       this.locked ? "is-locked" : "",
+      this.paused ? "is-paused" : "",
     ]
       .filter(Boolean)
       .join(" ");
@@ -276,7 +290,7 @@ export class AppCard extends LitElement {
                 `}
         </div>
         <div class="tile-loader">
-          <div class="ring-spinner"></div>
+          ${this.launching && !this.paused ? html`<div class="ring-spinner"></div>` : nothing}
           <span class="loader-text">กำลังเปิด ${this.displayName}</span>
         </div>
       </article>

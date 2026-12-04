@@ -48,7 +48,7 @@ pub enum MouseButton {
 }
 
 /// Strict client-to-server WebSocket command protocol (no raw strings for keys, buttons, or apps).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMessage {
     Nav {
@@ -58,6 +58,10 @@ pub enum ClientMessage {
         delta: i32,
     },
     MuteToggle,
+    SettingsToggle,
+    TextInput {
+        text: String,
+    },
     Launch {
         #[serde(rename = "appId")]
         app_id: LaunchAppId,
@@ -196,6 +200,21 @@ mod tests {
             serde_json::from_str(r#"{"type":"mouse_scroll","dy":3}"#).unwrap();
         assert_eq!(mscroll, ClientMessage::MouseScroll { dy: 3 });
         assert!(mscroll.is_pointer_stream());
+
+        let settings: ClientMessage =
+            serde_json::from_str(r#"{"type":"settings_toggle"}"#).unwrap();
+        assert_eq!(settings, ClientMessage::SettingsToggle);
+        assert!(!settings.is_pointer_stream());
+
+        let text_in: ClientMessage =
+            serde_json::from_str(r#"{"type":"text_input","text":"WifiPass123"}"#).unwrap();
+        assert_eq!(
+            text_in,
+            ClientMessage::TextInput {
+                text: "WifiPass123".to_string()
+            }
+        );
+        assert!(!text_in.is_pointer_stream());
     }
 
     #[test]

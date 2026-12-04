@@ -1,6 +1,6 @@
 #[cfg(not(target_os = "macos"))]
 use super::run_cmd;
-use super::types::{classify_sink_short, AudioSink};
+use super::types::{classify_sink_short, classify_source_short, AudioSink};
 #[cfg(not(target_os = "macos"))]
 use super::types::AudioStatus;
 use crate::error::{AppError, AppResult};
@@ -11,13 +11,21 @@ pub fn get_audio_status() -> AppResult<AudioStatus> {
     let vol_out = run_cmd("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"])?;
     let (volume, muted) = parse_wpctl_volume(&vol_out)?;
 
+    let (input_volume, input_muted) = run_cmd("wpctl", &["get-volume", "@DEFAULT_AUDIO_SOURCE@"])
+        .ok()
+        .and_then(|out| parse_wpctl_volume(&out).ok())
+        .unwrap_or((0, true));
+
     let status_out = run_cmd("wpctl", &["status"])?;
-    let sinks = parse_wpctl_sinks(&status_out);
+    let (sinks, sources) = parse_wpctl_status_nodes(&status_out);
 
     Ok(AudioStatus {
         volume,
         muted,
         sinks,
+        input_volume,
+        input_muted,
+        sources,
     })
 }
 
@@ -39,6 +47,27 @@ pub fn set_mute(muted: bool) -> AppResult<()> {
 #[cfg(not(target_os = "macos"))]
 pub fn set_audio_sink(sink_id: &str) -> AppResult<()> {
     run_cmd("wpctl", &["set-default", sink_id])?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn set_input_volume(clamped: u8) -> AppResult<()> {
+    let scalar = format!("{:.2}", f32::from(clamped) / 100.0);
+    run_cmd("wpctl", &["set-mute", "@DEFAULT_AUDIO_SOURCE@", "0"])?;
+    run_cmd("wpctl", &["set-volume", "@DEFAULT_AUDIO_SOURCE@", &scalar])?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn set_input_mute(muted: bool) -> AppResult<()> {
+    let flag = if muted { "1" } else { "0" };
+    run_cmd("wpctl", &["set-mute", "@DEFAULT_AUDIO_SOURCE@", flag])?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn set_audio_source(source_id: &str) -> AppResult<()> {
+    run_cmd("wpctl", &["set-default", source_id])?;
     Ok(())
 }
 
@@ -65,14 +94,59 @@ enum AudioSubsection {
     None,
     Devices,
     Sinks,
+    Sources,
 }
 
-/// Parses the `Sinks:` section under `Audio` from `wpctl status` output,
-/// cross-referencing `[bluez5]` entries from `Devices:` so Bluetooth speakers
-/// without "Bluetooth" in their marketing name (e.g. `HK Onyx Studio 7`) are labeled `Bluetooth`.
+fn parse_wpctl_node_line(
+    cleaned: &str,
+    bluetooth_device_names: &HashSet<String>,
+    is_source: bool,
+) -> Option<AudioSink> {
+    let (is_default, rest) = if let Some(after_star) = cleaned.strip_prefix('*') {
+        (true, after_star.trim_start())
+    } else {
+        (false, cleaned)
+    };
+
+    let (id_part, name_part) = rest.split_once('.')?;
+    let id = id_part.trim();
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+
+    // Strip trailing "[vol: 0.70]" or "[vol: 0.70 MUTED]"
+    let name = match name_part.rfind("[vol:") {
+        Some(idx) => name_part[..idx].trim(),
+        None => name_part.trim(),
+    };
+    if name.is_empty() {
+        return None;
+    }
+
+    let lower_name = name.to_lowercase();
+    let is_bt = bluetooth_device_names
+        .iter()
+        .any(|bt_name| lower_name == *bt_name || lower_name.starts_with(bt_name));
+    let short = if is_source {
+        classify_source_short(name, is_bt)
+    } else {
+        classify_sink_short(name, is_bt)
+    };
+
+    Some(AudioSink {
+        id: id.to_string(),
+        short,
+        name: name.to_string(),
+        is_default,
+    })
+}
+
+/// Parses both `Sinks:` and `Sources:` under `Audio` from `wpctl status` output,
+/// cross-referencing `[bluez5]` entries from `Devices:` and ignoring `Video` sections.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
-pub fn parse_wpctl_sinks(output: &str) -> Vec<AudioSink> {
+pub fn parse_wpctl_status_nodes(output: &str) -> (Vec<AudioSink>, Vec<AudioSink>) {
     let mut sinks = Vec::new();
+    let mut sources = Vec::new();
     let mut bluetooth_device_names: HashSet<String> = HashSet::new();
     let mut in_audio = false;
     let mut subsection = AudioSubsection::None;
@@ -85,8 +159,7 @@ pub fn parse_wpctl_sinks(output: &str) -> Vec<AudioSink> {
             continue;
         }
 
-        // Any subsequent top-level section header (no leading indentation/tree chars, e.g. "Video", "Settings")
-        // terminates the Audio block so `Video -> Sinks:` never pollutes audio sinks.
+        // Any subsequent top-level section header (e.g. "Video", "Settings") terminates Audio.
         if in_audio
             && !trimmed.is_empty()
             && !raw_line
@@ -98,7 +171,6 @@ pub fn parse_wpctl_sinks(output: &str) -> Vec<AudioSink> {
             continue;
         }
 
-        // Strip tree-drawing characters (│, ├, └, ─) and whitespace
         let cleaned = raw_line.trim_start_matches(['│', '├', '└', '─', '|', ' ', '\t']);
 
         if cleaned.starts_with("Devices:") {
@@ -109,8 +181,11 @@ pub fn parse_wpctl_sinks(output: &str) -> Vec<AudioSink> {
             subsection = AudioSubsection::Sinks;
             continue;
         }
+        if cleaned.starts_with("Sources:") {
+            subsection = AudioSubsection::Sources;
+            continue;
+        }
         if cleaned.is_empty()
-            || cleaned.starts_with("Sources:")
             || cleaned.starts_with("Filters:")
             || cleaned.starts_with("Streams:")
             || cleaned.starts_with("Endpoints:")
@@ -122,7 +197,6 @@ pub fn parse_wpctl_sinks(output: &str) -> Vec<AudioSink> {
         match subsection {
             AudioSubsection::None => {}
             AudioSubsection::Devices => {
-                // Example: `96. HK Onyx Studio 7                    [bluez5]`
                 let rest = cleaned.strip_prefix('*').map_or(cleaned, str::trim_start);
                 if let Some((_id, name_and_driver)) = rest.split_once('.') {
                     if let Some(bracket_idx) = name_and_driver.rfind('[') {
@@ -137,44 +211,31 @@ pub fn parse_wpctl_sinks(output: &str) -> Vec<AudioSink> {
                 }
             }
             AudioSubsection::Sinks => {
-                let (is_default, rest) = if let Some(after_star) = cleaned.strip_prefix('*') {
-                    (true, after_star.trim_start())
-                } else {
-                    (false, cleaned)
-                };
-
-                let Some((id_part, name_part)) = rest.split_once('.') else {
-                    continue;
-                };
-
-                let id = id_part.trim();
-                if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
-                    continue;
+                if let Some(node) = parse_wpctl_node_line(cleaned, &bluetooth_device_names, false) {
+                    sinks.push(node);
                 }
-
-                // Strip trailing "[vol: 0.70]" or "[vol: 0.70 MUTED]"
-                let name = match name_part.rfind("[vol:") {
-                    Some(idx) => name_part[..idx].trim(),
-                    None => name_part.trim(),
-                };
-
-                if !name.is_empty() {
-                    let lower_name = name.to_lowercase();
-                    let is_bt = bluetooth_device_names
-                        .iter()
-                        .any(|bt_name| lower_name == *bt_name || lower_name.starts_with(bt_name));
-                    sinks.push(AudioSink {
-                        id: id.to_string(),
-                        short: classify_sink_short(name, is_bt),
-                        name: name.to_string(),
-                        is_default,
-                    });
+            }
+            AudioSubsection::Sources => {
+                if let Some(node) = parse_wpctl_node_line(cleaned, &bluetooth_device_names, true) {
+                    sources.push(node);
                 }
             }
         }
     }
 
-    sinks
+    (sinks, sources)
+}
+
+/// Parses the `Sinks:` section under `Audio` from `wpctl status` output.
+#[cfg(test)]
+pub fn parse_wpctl_sinks(output: &str) -> Vec<AudioSink> {
+    parse_wpctl_status_nodes(output).0
+}
+
+/// Parses the `Sources:` section under `Audio` from `wpctl status` output.
+#[cfg(test)]
+pub fn parse_wpctl_sources(output: &str) -> Vec<AudioSink> {
+    parse_wpctl_status_nodes(output).1
 }
 
 #[cfg(test)]
@@ -290,5 +351,44 @@ Video
         assert_eq!(sinks[4].name, "HK Onyx Studio 7");
         assert_eq!(sinks[4].short, "Bluetooth");
         assert!(sinks[4].is_default);
+
+        let sources = parse_wpctl_sources(real_machine_output);
+        assert_eq!(sources.len(), 2);
+        assert_eq!(sources[0].id, "59");
+        assert_eq!(sources[0].name, "Comet Lake PCH-LP cAVS Digital Microphone");
+        assert_eq!(sources[0].short, "Built-in Mic");
+        assert!(sources[0].is_default);
+
+        assert_eq!(sources[1].id, "60");
+        assert_eq!(sources[1].name, "Comet Lake PCH-LP cAVS Headset Microphone");
+        assert_eq!(sources[1].short, "Headset");
+        assert!(!sources[1].is_default);
+    }
+
+    #[test]
+    fn parses_wpctl_sources_ignoring_video_sources_and_tagging_bluez_mic() {
+        let sample = r#"
+Audio
+ ├─ Devices:
+ │      96. WH-1000XM5                           [bluez5]
+ ├─ Sinks:
+ │  *   88. WH-1000XM5                           [vol: 0.60]
+ ├─ Sources:
+ │      97. WH-1000XM5                           [vol: 0.85]
+ │  *   98. USB Condenser Microphone             [vol: 0.90 MUTED]
+ └─ Streams:
+
+Video
+ ├─ Sources:
+ │  *   79. HD Camera (V4L2)
+"#;
+        let sources = parse_wpctl_sources(sample);
+        assert_eq!(sources.len(), 2);
+        assert_eq!(sources[0].id, "97");
+        assert_eq!(sources[0].short, "Bluetooth");
+        assert!(!sources[0].is_default);
+        assert_eq!(sources[1].id, "98");
+        assert_eq!(sources[1].short, "USB Mic");
+        assert!(sources[1].is_default);
     }
 }

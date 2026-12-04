@@ -10,6 +10,7 @@
     "frontendDist": "../dist"
   },
   "app": {
+    "macOSPrivateApi": true,
     "windows": [
       {
         "label": "main",
@@ -18,6 +19,20 @@
         "decorations": false,
         "resizable": false,
         "center": true
+      },
+      {
+        "label": "overlay",
+        "title": "DSSI Smart TV Overlay",
+        "url": "overlay.html",
+        "fullscreen": true,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visible": false,
+        "focus": false,
+        "resizable": false,
+        "shadow": false
       }
     ],
     "security": {

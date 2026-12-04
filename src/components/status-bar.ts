@@ -1,8 +1,9 @@
-import { LitElement, css, html, nothing } from "lit";
+import { LitElement, css, html, nothing, type PropertyValues } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 import { env } from "../config/env.ts";
 import { shadowResetStyles } from "../styles/shared.ts";
 import type { AudioStatus } from "../types/index.ts";
+import { iconGear } from "./icons.ts";
 
 @customElement("status-bar")
 export class StatusBar extends LitElement {
@@ -10,7 +11,14 @@ export class StatusBar extends LitElement {
   appTitle = env.appTitle;
 
   @property({ type: Object })
-  audio: AudioStatus = { volume: 70, muted: false, sinks: [] };
+  audio: AudioStatus = {
+    volume: 70,
+    muted: false,
+    sinks: [],
+    inputVolume: 70,
+    inputMuted: false,
+    sources: [],
+  };
 
   @property({ type: Boolean })
   remoteFocused = false;
@@ -22,7 +30,13 @@ export class StatusBar extends LitElement {
   audioFocused = false;
 
   @property({ type: Boolean })
+  settingsFocused = false;
+
+  @property({ type: Boolean })
   exitFocused = false;
+
+  @property({ type: Boolean })
+  paused = false;
 
   @state()
   private timeText = "";
@@ -44,6 +58,12 @@ export class StatusBar extends LitElement {
         align-items: center;
         justify-content: space-between;
         gap: 16px;
+      }
+
+      .topbar.is-paused,
+      .topbar.is-paused * {
+        animation: none !important;
+        transition: none !important;
       }
 
       .wordmark {
@@ -75,8 +95,6 @@ export class StatusBar extends LitElement {
         font-weight: 500;
         cursor: var(--cursor-pointer, pointer);
         outline: none;
-        backdrop-filter: blur(24px);
-        -webkit-backdrop-filter: blur(24px);
         transition:
           transform 280ms var(--ease-out),
           background 180ms ease,
@@ -155,15 +173,35 @@ export class StatusBar extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
-    this.updateClock();
-    this.clockTimer = window.setInterval(() => this.updateClock(), 1000);
+    this.syncClockTimer();
+  }
+
+  protected updated(changedProperties: PropertyValues<this>): void {
+    if (changedProperties.has("paused")) {
+      this.syncClockTimer();
+    }
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.clearClockTimer();
+  }
+
+  private clearClockTimer(): void {
     if (this.clockTimer !== null) {
       window.clearInterval(this.clockTimer);
       this.clockTimer = null;
+    }
+  }
+
+  private syncClockTimer(): void {
+    if (this.paused) {
+      this.clearClockTimer();
+      return;
+    }
+    this.updateClock();
+    if (this.clockTimer === null) {
+      this.clockTimer = window.setInterval(() => this.updateClock(), 1000);
     }
   }
 
@@ -186,7 +224,7 @@ export class StatusBar extends LitElement {
     return active?.short ?? "Audio";
   }
 
-  private handleHover(col: 0 | 1 | 2): void {
+  private handleHover(col: 0 | 1 | 2 | 3): void {
     this.dispatchEvent(
       new CustomEvent("focus-target", {
         detail: { row: 0, col },
@@ -194,6 +232,12 @@ export class StatusBar extends LitElement {
         composed: true,
       }),
     );
+  }
+
+  private handleSettingsClick(e: Event): void {
+    e.stopPropagation();
+    (e.currentTarget as HTMLElement | null)?.blur();
+    this.dispatchEvent(new CustomEvent("open-settings", { bubbles: true, composed: true }));
   }
 
   private handleRemoteClick(e: Event): void {
@@ -220,7 +264,7 @@ export class StatusBar extends LitElement {
     const isRemoteOnline = this.remoteConnectedCount > 0;
 
     return html`
-      <header class="topbar">
+      <header class="topbar ${this.paused ? "is-paused" : ""}">
         <div class="wordmark">${this.appTitle}</div>
 
         <div class="topbar-right">
@@ -297,13 +341,26 @@ export class StatusBar extends LitElement {
             <span class="sub-label">${this.activeSinkShort}</span>
           </button>
 
+          <!-- Settings Pill -->
+          <button
+            class="pill-btn ${this.settingsFocused ? "is-focused" : ""}"
+            type="button"
+            tabindex="-1"
+            aria-label="Settings"
+            @mouseenter=${() => this.handleHover(2)}
+            @click=${this.handleSettingsClick}
+          >
+            ${iconGear(16)}
+            <span>ตั้งค่า</span>
+          </button>
+
           <!-- FR-1.5 Exit Button -->
           <button
             class="pill-btn icon-btn ${this.exitFocused ? "is-focused" : ""}"
             type="button"
             tabindex="-1"
             aria-label="Exit"
-            @mouseenter=${() => this.handleHover(2)}
+            @mouseenter=${() => this.handleHover(3)}
             @click=${this.handleExitClick}
           >
             <svg

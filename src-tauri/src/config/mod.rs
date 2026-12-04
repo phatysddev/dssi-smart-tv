@@ -57,6 +57,14 @@ pub const DEFAULT_VOLUME_FALLBACK: u8 = 70;
 pub const VOLUME_DELTA_CLAMP: i32 = 25;
 pub const MAX_SINK_ID_LEN: usize = 128;
 
+/// OSD HUD Overlay & System Settings (Wi-Fi / Bluetooth / Remote Text Input) constants.
+pub const OSD_HUD_DISPLAY_DURATION: Duration = Duration::from_millis(1_800);
+pub const OSD_HUD_FADE_GRACE: Duration = Duration::from_millis(320);
+pub const MAX_WIFI_SSID_LEN: usize = 64;
+pub const MAX_WIFI_PASSWORD_LEN: usize = 128;
+pub const MAX_REMOTE_TEXT_INPUT_LEN: usize = 128;
+pub const BLUETOOTH_SCAN_TIMEOUT_SECS: u8 = 6;
+
 /// Process lifecycle, Netflix loopback CDP attachment & window focus timing constants.
 pub const CHROME_SIGTERM_TIMEOUT: Duration = Duration::from_millis(2_500);
 pub const CHROME_SIGTERM_POLL_INTERVAL: Duration = Duration::from_millis(40);
@@ -66,6 +74,7 @@ pub const NETFLIX_CDP_ATTACH_TIMEOUT: Duration = Duration::from_secs(12);
 pub const NETFLIX_CDP_POLL_INTERVAL: Duration = Duration::from_millis(80);
 pub const NETFLIX_CDP_IO_TIMEOUT: Duration = Duration::from_secs(3);
 pub const WINDOW_FOCUS_RETRY_DELAY: Duration = Duration::from_millis(120);
+pub const WINDOW_HIDE_AFTER_LAUNCH_DELAY: Duration = Duration::from_millis(400);
 pub const INHIBITOR_SIGTERM_TIMEOUT: Duration = Duration::from_millis(800);
 pub const INHIBITOR_POLL_INTERVAL: Duration = Duration::from_millis(30);
 
@@ -78,6 +87,8 @@ pub const ENV_REMOTE_PORT: &str = "DSSI_REMOTE_PORT";
 pub const ENV_REMOTE_MAX_CLIENTS: &str = "DSSI_REMOTE_MAX_CLIENTS";
 pub const ENV_CHROME_BIN: &str = "DSSI_CHROME_BIN";
 pub const ENV_CHROME_PROFILE_DIR: &str = "DSSI_CHROME_PROFILE_DIR";
+pub const ENV_BRAVE_BIN: &str = "DSSI_BRAVE_BIN";
+pub const ENV_BRAVE_PROFILE_DIR: &str = "DSSI_BRAVE_PROFILE_DIR";
 pub const ENV_CURSOR_IDLE_MS: &str = "DSSI_CURSOR_IDLE_MS";
 pub const ENV_NETFLIX_SPATIAL_NAV: &str = "DSSI_NETFLIX_SPATIAL_NAV";
 pub const ENV_MUSIC_URL: &str = "DSSI_MUSIC_URL";
@@ -94,6 +105,8 @@ pub struct AppConfig {
     pub remote_max_clients: usize,
     pub chrome_bin: Option<PathBuf>,
     pub chrome_profile_dir: Option<PathBuf>,
+    pub brave_bin: Option<PathBuf>,
+    pub brave_profile_dir: Option<PathBuf>,
     pub cursor_idle_ms: u64,
     pub netflix_spatial_nav: bool,
     pub music_url: Option<String>,
@@ -111,6 +124,8 @@ impl Default for AppConfig {
             remote_max_clients: DEFAULT_REMOTE_MAX_CLIENTS,
             chrome_bin: None,
             chrome_profile_dir: None,
+            brave_bin: None,
+            brave_profile_dir: None,
             cursor_idle_ms: DEFAULT_CURSOR_IDLE_MS,
             netflix_spatial_nav: DEFAULT_NETFLIX_SPATIAL_NAV,
             music_url: None,
@@ -194,6 +209,27 @@ impl AppConfig {
                 );
             } else {
                 cfg.chrome_profile_dir = Some(path);
+            }
+        }
+
+        if let Some(raw) = non_empty(&lookup, ENV_BRAVE_BIN) {
+            let path = PathBuf::from(&raw);
+            match validate_executable_file(&path) {
+                Ok(valid) => cfg.brave_bin = Some(valid),
+                Err(_) => eprintln!(
+                    "[config] Warning: {ENV_BRAVE_BIN} does not point to an executable file; falling back to auto-detection."
+                ),
+            }
+        }
+
+        if let Some(raw) = non_empty(&lookup, ENV_BRAVE_PROFILE_DIR) {
+            let path = PathBuf::from(&raw);
+            if path.as_os_str().is_empty() || raw.contains('\0') {
+                eprintln!(
+                    "[config] Warning: invalid {ENV_BRAVE_PROFILE_DIR}; falling back to default profile path."
+                );
+            } else {
+                cfg.brave_profile_dir = Some(path);
             }
         }
 
@@ -303,6 +339,19 @@ impl AppConfig {
             cfg.chrome_profile_dir = Some(PathBuf::from(raw));
         }
 
+        if let Some(raw) = non_empty(&lookup, ENV_BRAVE_BIN) {
+            cfg.brave_bin = Some(validate_executable_file(Path::new(&raw))?);
+        }
+
+        if let Some(raw) = non_empty(&lookup, ENV_BRAVE_PROFILE_DIR) {
+            if raw.contains('\0') {
+                return Err(AppError::Config(format!(
+                    "ค่าคอนฟิก {ENV_BRAVE_PROFILE_DIR} ไม่ถูกต้อง"
+                )));
+            }
+            cfg.brave_profile_dir = Some(PathBuf::from(raw));
+        }
+
         if let Some(raw) = non_empty(&lookup, ENV_CURSOR_IDLE_MS) {
             cfg.cursor_idle_ms = parse_cursor_idle_ms(&raw)?;
         }
@@ -344,7 +393,7 @@ impl AppConfig {
 pub fn validate_executable_file(path: &Path) -> AppResult<PathBuf> {
     if !path.is_file() {
         return Err(AppError::Config(
-            "ไม่พบไฟล์โปรแกรม Google Chrome ตามเส้นทางที่กำหนด".to_string(),
+            "ไม่พบไฟล์โปรแกรมตามเส้นทางที่กำหนด".to_string(),
         ));
     }
 
@@ -352,11 +401,11 @@ pub fn validate_executable_file(path: &Path) -> AppResult<PathBuf> {
     {
         use std::os::unix::fs::PermissionsExt;
         let meta = std::fs::metadata(path).map_err(|_| {
-            AppError::Config("ไม่สามารถตรวจสอบสิทธิ์ไฟล์ Google Chrome ได้".to_string())
+            AppError::Config("ไม่สามารถตรวจสอบสิทธิ์ไฟล์โปรแกรมได้".to_string())
         })?;
         if meta.permissions().mode() & 0o111 == 0 {
             return Err(AppError::Config(
-                "ไฟล์ Google Chrome ที่กำหนดไม่มีสิทธิ์ในการรัน (executable)".to_string(),
+                "ไฟล์โปรแกรมที่กำหนดไม่มีสิทธิ์ในการรัน (executable)".to_string(),
             ));
         }
     }
@@ -533,6 +582,8 @@ mod tests {
         assert_eq!(cfg.remote_max_clients, 4);
         assert_eq!(cfg.chrome_bin, None);
         assert_eq!(cfg.chrome_profile_dir, None);
+        assert_eq!(cfg.brave_bin, None);
+        assert_eq!(cfg.brave_profile_dir, None);
         assert_eq!(cfg.cursor_idle_ms, 3000);
         assert!(cfg.netflix_spatial_nav);
         assert_eq!(cfg.music_url, None);
@@ -548,14 +599,18 @@ mod tests {
             .unwrap()
             .as_nanos();
         let fake_bin = env::temp_dir().join(format!("dssi_cfg_test_chrome_{nanos}"));
+        let fake_brave_bin = env::temp_dir().join(format!("dssi_cfg_test_brave_{nanos}"));
         fs::write(&fake_bin, b"#!/bin/sh\n").unwrap();
+        fs::write(&fake_brave_bin, b"#!/bin/sh\n").unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&fake_bin, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::set_permissions(&fake_brave_bin, fs::Permissions::from_mode(0o755)).unwrap();
         }
 
         let fake_bin_str = fake_bin.to_string_lossy().into_owned();
+        let fake_brave_bin_str = fake_brave_bin.to_string_lossy().into_owned();
         let mut map = HashMap::new();
         map.insert("DSSI_REMOTE_ENABLED", "false");
         map.insert("DSSI_REMOTE_BIND_ADDR", "127.0.0.1");
@@ -563,6 +618,8 @@ mod tests {
         map.insert("DSSI_REMOTE_MAX_CLIENTS", "8");
         map.insert("DSSI_CHROME_BIN", fake_bin_str.as_str());
         map.insert("DSSI_CHROME_PROFILE_DIR", "/tmp/dssi-profile-test");
+        map.insert("DSSI_BRAVE_BIN", fake_brave_bin_str.as_str());
+        map.insert("DSSI_BRAVE_PROFILE_DIR", "/tmp/dssi-brave-profile-test");
         map.insert("DSSI_CURSOR_IDLE_MS", "5000");
         map.insert("DSSI_NETFLIX_SPATIAL_NAV", "false");
         map.insert("DSSI_MUSIC_URL", "https://music.example.com/");
@@ -580,6 +637,11 @@ mod tests {
             cfg.chrome_profile_dir.as_deref(),
             Some(Path::new("/tmp/dssi-profile-test"))
         );
+        assert_eq!(cfg.brave_bin.as_deref(), Some(fake_brave_bin.as_path()));
+        assert_eq!(
+            cfg.brave_profile_dir.as_deref(),
+            Some(Path::new("/tmp/dssi-brave-profile-test"))
+        );
         assert_eq!(cfg.cursor_idle_ms, 5000);
         assert!(!cfg.netflix_spatial_nav);
         assert_eq!(
@@ -591,6 +653,7 @@ mod tests {
         assert!(!cfg.music_auto_start);
 
         let _ = fs::remove_file(&fake_bin);
+        let _ = fs::remove_file(&fake_brave_bin);
     }
 
     #[test]
@@ -611,6 +674,10 @@ mod tests {
         let mut map = HashMap::new();
         map.insert("DSSI_CHROME_BIN", non_exec_str.as_str());
         assert!(AppConfig::try_from_lookup(lookup_from(&map)).is_err());
+
+        let mut bad_brave = HashMap::new();
+        bad_brave.insert("DSSI_BRAVE_BIN", non_exec_str.as_str());
+        assert!(AppConfig::try_from_lookup(lookup_from(&bad_brave)).is_err());
         let _ = fs::remove_file(&non_exec);
 
         let mut bad_clients = HashMap::new();
@@ -634,6 +701,7 @@ mod tests {
         map.insert("DSSI_REMOTE_PORT", "99999");
         map.insert("DSSI_REMOTE_MAX_CLIENTS", "0");
         map.insert("DSSI_CHROME_BIN", "/nonexistent/chrome/binary");
+        map.insert("DSSI_BRAVE_BIN", "/nonexistent/brave/binary");
         map.insert("DSSI_CURSOR_IDLE_MS", "50");
         map.insert("DSSI_NETFLIX_SPATIAL_NAV", "invalid-bool");
         map.insert("DSSI_MUSIC_URL", "javascript:alert(1)");

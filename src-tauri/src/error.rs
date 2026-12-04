@@ -12,6 +12,8 @@ pub enum AppError {
     Config(String),
     Process(String),
     Audio(String),
+    Network(String),
+    Bluetooth(String),
     RemoteDisabled,
     RemoteUnavailable,
     Remote(String),
@@ -28,6 +30,8 @@ impl AppError {
             | Self::Config(msg)
             | Self::Process(msg)
             | Self::Audio(msg)
+            | Self::Network(msg)
+            | Self::Bluetooth(msg)
             | Self::Remote(msg) => msg.clone(),
             Self::RemoteDisabled => "ฟีเจอร์รีโมทมือถือถูกปิดใช้งานผ่านการตั้งค่าระบบ".to_string(),
             Self::RemoteUnavailable => "เซิร์ฟเวอร์รีโมทมือถือยังไม่พร้อมใช้งาน".to_string(),

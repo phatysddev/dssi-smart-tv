@@ -11,10 +11,12 @@
 ก่อนรันหรือ Build ตัวแอปพลิเคชัน เครื่องเป้าหมายและเครื่องพัฒนาต้องติดตั้ง Dependencies พื้นฐานดังนี้:
 
 ### 1.1 Runtime Dependencies (เครื่องใช้งานจริง)
-- **Streaming Runtime:** `google-chrome-stable`
-  - *เหตุผล:* จำเป็นต้องใช้ Google Chrome แท้เพื่อให้รองรับ **Widevine DRM** สำหรับการเล่นเนื้อหาบน Netflix อย่างสมบูรณ์
+- **Streaming Runtime:** `google-chrome-stable` (จำเป็น) และ `brave-browser` *(ทางเลือก / Optional สำหรับบล็อกโฆษณา YouTube)*
+  - *เหตุผล:* ใช้โหมด **Hybrid Browser** — จำเป็นต้องใช้ Google Chrome แท้สำหรับ **Widevine DRM** บน Netflix (และ DSSI Music) และใช้ **Brave Browser** เป็นตัวเลือกหลักสำหรับ YouTube เพื่อเปิดใช้ Brave Shields บล็อกโฆษณาอัตโนมัติ (หากไม่ได้ติดตั้ง Brave ระบบจะ fallback ไปใช้ Google Chrome โดยอัตโนมัติ)
 - **System CLI & Input Libraries (มีติดมากับ Ubuntu มาตรฐาน):**
-  - `wpctl` (PipeWire) หรือ `pactl` (PulseAudio fallback) สำหรับอ่านค่า ปรับระดับเสียง และสลับช่องสัญญาณเสียง (Audio Sink เช่น HDMI)
+  - `wpctl` (PipeWire) หรือ `pactl` (PulseAudio fallback) สำหรับอ่านค่า ปรับระดับเสียง และสลับช่องสัญญาณเสียงทั้ง Output Sink (เช่น HDMI) และ Input Source (ไมโครโฟน)
+  - `nmcli` (NetworkManager) สำหรับอ่านสถานะ สแกน เชื่อมต่อ และเปิด/ปิด Wi-Fi
+  - `bluetoothctl` (BlueZ) และ `rfkill` สำหรับจัดการเปิด/ปิด สแกน จับคู่ และเชื่อมต่ออุปกรณ์ Bluetooth
   - `systemd-inhibit` สำหรับป้องกันหน้าจอดับหรือเข้าโหมดพักหน้าจอ (Screen Blank / Sleep)
   - `libxdo` / `xdotool` (หรือ OS Input Synthesis API) สำหรับส่งปุ่มควบคุมจากรีโมทมือถือไปยังหน้าต่าง Chrome ขณะเล่นสตรีมมิ่ง
 
@@ -40,8 +42,9 @@
 - **FR-1.2 Top Status Bar:**
   - แสดงปุ่ม **รีโมทมือถือ (Mobile Remote)** พร้อมตัวบ่งชี้สถานะเมื่อมีสมาร์ทโฟนเชื่อมต่ออยู่ (สำหรับกดเปิดดู QR Code)
   - แสดงสถานะระดับเสียง และช่องสัญญาณเสียงปัจจุบัน (Audio Output Sink)
+  - แสดงปุ่ม **ตั้งค่า (Settings)** (ไอคอนเฟือง + คำว่า `ตั้งค่า`) สำหรับเข้าสู่หน้าตั้งค่าระบบเต็มจอ (รองรับคีย์ลัด `S` บนหน้า Home)
   - แสดงเวลาปัจจุบัน (นาฬิกาดิจิทัลอัปเดตอัตโนมัติ) และปุ่มออกจากโหมดทีวี
-  - แสดงคำใบ้ปุ่มลัดบนมุมจออย่างชัดเจน (เช่น `กด F12 / Alt+Home เพื่อกลับหน้าหลัก`, `กด R เพื่อเปิด QR รีโมท`, `กด Q เพื่อออกจากโหมดทีวี`)
+  - แสดงคำใบ้ปุ่มลัดบนมุมจออย่างชัดเจน (เช่น `F12 กลับหน้าหลัก`, `R รีโมท`, `S ตั้งค่า`, `Q ออก`)
 - **FR-1.3 Spatial / Keyboard Navigation:**
   - กด `ArrowLeft` / `ArrowRight` / `ArrowUp` / `ArrowDown` เพื่อเลื่อนสลับ Focus ระหว่างการ์ดและปุ่มควบคุมหลัก พร้อมเอฟเฟกต์ขยายขนาด (Scale) หรือขอบเรืองแสง (Glow/Highlight) ที่สังเกตเห็นได้ชัดเจน
   - **Focus Persistence:** สถานะ Focus ของคีย์บอร์ดต้องไม่หลุดหาย แม้ผู้ใช้จะขยับเมาส์หรือคลิกโดนพื้นที่ว่างบนหน้าจอ
@@ -56,8 +59,8 @@
 - **FR-2.1 Single Active App Guarantee:**
   - ในเวลาเดียวกันสามารถรันโปรเซส Chrome ของแอปสตรีมมิ่งได้เพียง **1 แอปเท่านั้น**
   - หากมีแอปเก่าเปิดค้างอยู่ ระบบต้องสั่งปิดโปรเซสตัวเก่าให้เรียบร้อยก่อนเริ่มเปิดแอปใหม่เสมอ
-- **FR-2.2 Launch YouTube (Leanback TV Mode):**
-  - สั่งรัน `google-chrome-stable` เปิด URL `https://www.youtube.com/tv`
+- **FR-2.2 Launch YouTube (Leanback TV Mode + Optional Brave Ad-Blocking):**
+  - ค้นหา **Brave Browser** ก่อน (`DSSI_BRAVE_BIN` -> `brave-browser` / `brave-browser-stable`) เพื่อเปิด URL `https://www.youtube.com/tv` พร้อม **Brave Shields** บล็อกโฆษณาอัตโนมัติ (หากเครื่องไม่ได้ติดตั้ง Brave จะ fallback ไปใช้ `google-chrome-stable` อัตโนมัติ)
   - แนบ `--user-agent` เป็น Smart TV User-Agent เพื่อให้ YouTube แสดงผลโหมด Leanback TV ที่ควบคุมด้วยปุ่มลูกศรและรีโมทได้ 100%
 - **FR-2.3 Launch Netflix (Hybrid 10-Foot Spatial Navigation + Widevine DRM):**
   - สั่งรัน `google-chrome-stable` เปิด URL `https://www.netflix.com` (ใช้ User-Agent มาตรฐานของ Chrome โดย**ห้ามปลอม UA** เพื่อให้รองรับ Widevine DRM เต็มรูปแบบ)
@@ -71,27 +74,38 @@
     - โหมดท้องถิ่น (Local LAN): ตรวจสอบสุขภาพ `http://127.0.0.1:<DSSI_MUSIC_PORT>/api/health` ก่อน หากมีบริการรันอยู่แล้ว (เช่น `jukebox.service`) ให้ใช้งานทันทีโดยไม่ spawn ซ้ำ แต่หากยังไม่รันและ `DSSI_MUSIC_AUTO_START=true` ให้ Rust spawn `.venv/bin/uvicorn` จาก `DSSI_MUSIC_DIR/backend` ผ่าน dedicated process-lifetime OS spawner thread (พร้อม `sanitize_child_env`, `process_group(0)` และ `PR_SET_PDEATHSIG` บน Linux เพื่อไม่ให้ worker thread ชั่วคราวที่จบงานส่ง `SIGTERM` ฆ่าโปรเซสก่อนเวลา) รอจน health-check ผ่านแล้วเปิด `google-chrome-stable` โหมด `--kiosk` ไปยัง `http://<LAN_IP>:<DSSI_MUSIC_PORT>/tv` (ใช้ LAN IPv4 จาก `detect_local_ipv4()` ห้ามใช้ `127.0.0.1` เพื่อให้ QR Code ขอเพลงบนจอทีวีสแกนจากมือถือได้จริง) โดย**ไม่ปลอม UA** และ**ไม่เปิด `--remote-debugging-port`**
     - **Audio Clash Prevention:** เมื่อปิดหน้าจอ DSSI Music หรือสลับไปยัง YouTube/Netflix ระบบต้องสั่งพัก `mpv` ผ่าน Unix IPC socket (`/tmp/mpv-jukebox.sock`) และหยุดโปรเซส `uvicorn` ที่ Launcher เป็นผู้ spawn ไว้ทันที เพื่อป้องกันเสียงเพลงตีกันกับแอปสตรีมมิ่ง
 - **FR-2.5 Isolated TV Browser Profile:**
-  - บังคับระบุ `--user-data-dir=~/.local/share/smarttv-launcher/chrome-profile` แยกออกจากโปรไฟล์ Chrome หลักของผู้ใช้บนเครื่อง:
-    1. เพื่อจดจำสถานะการ Login ของ YouTube และ Netflix แยกเป็นสัดส่วนสำหรับโหมดทีวี
-    2. เพื่อให้โปรเซส Chrome รันแยกเป็นอิสระ ทำให้ฝั่ง Rust ถือครอง `Child` PID ได้อย่างแม่นยำ ไม่ถูกส่งต่อ (Delegate) ไปรวมกับหน้าต่าง Chrome เดิมของระบบแล้วจบโปรเซสตัวเองทิ้ง
-  - แนบ Chrome Flags สำหรับโหมดทีวี:
+  - บังคับระบุ `--user-data-dir` แยกตามชนิดเบราว์เซอร์ (สิทธิ์ `0700` เฉพาะเจ้าของบัญชี) ออกจากโปรไฟล์เบราว์เซอร์หลักของผู้ใช้บนเครื่อง:
+    - Google Chrome: `~/.local/share/smarttv-launcher/chrome-profile` (หรือ `DSSI_CHROME_PROFILE_DIR`)
+    - Brave Browser: `~/.local/share/smarttv-launcher/brave-profile` (หรือ `DSSI_BRAVE_PROFILE_DIR`)
+    1. เพื่อจดจำสถานะการ Login ของ YouTube และ Netflix แยกเป็นสัดส่วนสำหรับโหมดทีวี และไม่ให้ฐานข้อมูลของ Chrome กับ Brave ชนกัน
+    2. เพื่อให้โปรเซสเบราว์เซอร์รันแยกเป็นอิสระ ทำให้ฝั่ง Rust ถือครอง `Child` PID ได้อย่างแม่นยำ ไม่ถูกส่งต่อ (Delegate) ไปรวมกับหน้าต่างเดิมของระบบแล้วจบโปรเซสตัวเองทิ้ง
+  - แนบ Browser Flags สำหรับโหมดทีวี:
     - `--kiosk`
     - `--no-first-run`
     - `--no-default-browser-check`
     - `--disable-session-crashed-bubble`
     - `--autoplay-policy=no-user-gesture-required`
+    - `--disable-sync`, `--disable-default-apps`, `--no-pings`, `--disable-breakpad` *(และ `--disable-background-networking` เฉพาะ Google Chrome; ยกเว้นเมื่อรัน Brave เพื่อให้ Brave Shields อัปเดต Adblock Filter Lists ได้อัตโนมัติ โดยไม่ปิด Hardware Video Decoding และไม่กระทบ Widevine CDM / EME DRM)*
     - `--password-store=basic` *(เฉพาะ Linux เพื่อป้องกันหน้าต่าง GNOME Keyring / `gcr-prompter` ถามรหัสผ่านทับหน้าจอ Kiosk บนบัญชี Auto-Login หรือไม่มีรหัสผ่าน โดยยังคงสิทธิ์โฟลเดอร์โปรไฟล์ `0700`)*
-- **FR-2.6 Return to Home (Kill Active App):**
-  - ลงทะเบียน Global Shortcut ได้แก่ `F12` และ `Alt+Home`
-  - **ข้อห้ามสำคัญ:** **ห้ามใช้ปุ่ม `ESC`** เป็น Global Shortcut เด็ดขาด เนื่องจากชนกับปุ่มย้อนกลับภายในเว็บแอป YouTube TV และ Netflix
-  - เมื่อกดปุ่มลัดดังกล่าว (หรือกดปุ่ม `Home` บนรีโมทมือถือ) ให้ฝั่ง Rust ส่งสัญญาณ `SIGTERM` ไปปิดโปรเซส Chrome อย่างนุ่มนวล จากนั้นดึงหน้าต่าง Tauri กลับมาอยู่ด้านหน้าสุดพร้อมรับ Focus (`window.set_focus()`)
+### FR-2.6 Return to Home (Kill Active App & Background Power/CPU Saving):
+  - ลงทะเบียน Global Shortcut ได้แก่ `F12`, `Alt+Home` (กลับหน้าหลัก) และ `Alt+S` (สลับเปิด/ปิดหน้าต่างตั้งค่าแบบ Dual-Mode)
+  - **ข้อห้ามสำคัญ:** **ห้ามใช้ปุ่ม `ESC`** หรือตัวอักษรเดี่ยวเป็น Global Shortcut เด็ดขาด เนื่องจากชนกับปุ่มย้อนกลับภายในเว็บแอป YouTube TV และ Netflix
+  - เมื่อเปิดแอปสตรีมมิ่งสำเร็จ ฝั่ง Rust จะซ่อนหน้าต่างหลัก Tauri (`window.hide()`) เพื่อหยุดการเรนเดอร์ของ WebKitGTK เบื้องหลัง (พร้อมหยุด CSS animations และ timers ฝั่ง Frontend) โดยยังคงการทำงานของ Global Shortcuts และ Mobile Web Remote ตามปกติ
+  - เมื่อกดปุ่มลัด `F12` / `Alt+Home` (หรือกดปุ่ม `Home` บนรีโมทมือถือ) ให้ฝั่ง Rust ปิด Overlay (หากเปิดอยู่), ส่งสัญญาณ `SIGTERM` ไปปิดโปรเซส Chrome อย่างนุ่มนวล จากนั้นเรียก `focus_main_window` (`window.show()`, `unminimize()`, `set_fullscreen(true)`, `set_focus()`) ดึงหน้าต่าง Tauri กลับมาอยู่ด้านหน้าสุดพร้อมรับ Focus
   - หากหน้าต่าง Chrome ถูกปิดจากภายนอก (เช่น ผู้ใช้กด `Alt+F4`) ฝั่ง Rust ต้องตรวจจับการจบโปรเซสได้อัตโนมัติ อัปเดตสถานะภายใน แจ้งเตือน Frontend และคืน Focus กลับมายังหน้าต่าง Launcher ได้ตามปกติ
 
 ### FR-3: การควบคุมระบบ (Backend — Rust OS Integration)
 - **FR-3.1 Prevent Screen Blank / Sleep:**
   - ทันทีที่เปิดแอป Launcher ให้ฝั่ง Rust สั่งรัน `systemd-inhibit --what=idle:sleep ...` ผูกไว้กับอายุการทำงานของโปรแกรม เพื่อป้องกันไม่ให้หน้าจอดับหรือเครื่องหลับระหว่างดูหนังหรือเปิดหน้า Home ค้างไว้ และคืนค่าปกติทันทีเมื่อปิดแอป Launcher
-- **FR-3.2 Audio Output & Volume Control (MVP Basic):**
-  - สามารถอ่านค่าระดับเสียงปัจจุบัน รายชื่อ Audio Sinks ปรับเพิ่ม/ลดเสียงระบบ สลับ Mute และสลับช่องสัญญาณเสียงออกทาง HDMI ได้จากหน้า Home ผ่านการเรียกใช้งาน `wpctl` ของ PipeWire เบื้องหลัง (พร้อม fallback `pactl`)
+- **FR-3.2 Audio Output & Input Control:**
+  - สามารถอ่านค่าระดับเสียง Output/Input ปัจจุบัน รายชื่อ Audio Sinks และ Input Sources (ไมโครโฟน) ปรับเพิ่ม/ลดเสียง สลับ Mute และสลับอุปกรณ์ Output/Input หลักผ่าน `wpctl` ของ PipeWire (พร้อม fallback `pactl`) หรือ `osascript`/`SwitchAudioSource` บน macOS
+- **FR-3.3 Wi-Fi & Bluetooth System Settings (`nmcli` / `bluetoothctl`):**
+  - **Wi-Fi:** อ่านสถานะเปิด/ปิด Wi-Fi, ชื่อเครือข่ายปัจจุบัน, IP Address, สแกนเครือข่ายรอบข้าง, เปิด/ปิดสวิตช์ Wi-Fi, เชื่อมต่อเครือข่ายที่บันทึกไว้หรือกรอกรหัสผ่านใหม่ (รองรับทั้งคีย์บอร์ดทีวี, On-Screen Keyboard และส่งรหัสจากมือถือโดยไม่ log รหัสผ่าน) และตัดการเชื่อมต่อ โดย validate `SSID` ห้ามขึ้นต้นด้วย `-`
+  - **Bluetooth:** อ่านสถานะเปิด/ปิด (พร้อม `rfkill unblock bluetooth`), สแกนหาอุปกรณ์รอบข้างแบบไม่บล็อกเธรดหลัก, จับคู่/เชื่อมต่อ/ตัดการเชื่อมต่อ โดย validate MAC Address ด้วยรูปแบบ `^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$` เท่านั้น
+- **FR-3.4 On-Screen Display (OSD) HUD & Dual-Mode Settings Overlay (`overlay` Window):**
+  - สร้างหน้าต่าง Tauri โปร่งใส `label: "overlay"` (`transparent: true`, `decorations: false`, `alwaysOnTop: true`, `skipTaskbar: true`) เพื่อแสดงทับเหนือ Chrome Kiosk
+  - **Passive HUD Pill (มุมขวาบน):** แสดงนาน ~`1.8 วินาที` แล้วจางหายเมื่อกด `Vol +`/`Vol -`, `Mute`, สลับช่องเสียง, เชื่อมต่อรีโมทใหม่ หรือ `Play/Pause` (ห้ามแสดงบนปุ่มทิศทางหรือการขยับเมาส์) โดยตั้ง `set_ignore_cursor_events(true)` และ `set_focusable(false)` ไม่แย่ง Focus จาก Chrome และเรียก `window.hide()` ทันทีเมื่อหมดเวลา
+  - **Dual-Mode Settings:** เมื่ออยู่หน้า Home (`activeApp == null`) เปิดเป็น **Full-Screen 2-Column Settings** (หมวด `เสียง`, `Wi-Fi`, `Bluetooth`, `รีโมทมือถือ`) และเมื่อเปิดแอปสตรีมมิ่งอยู่ (`activeApp != null`) เปิดเป็น **Slide-Over Quick Settings Overlay** (~`420px` ชิดขวา) พร้อม Smart Remote Routing ส่งปุ่ม D-Pad ไปควบคุม Overlay เท่านั้นจนกว่าจะปิด Overlay แล้วคืน Focus กลับ Chrome ทันทีโดยไม่ปิดหนัง
 
 ### FR-4: รีโมทควบคุมผ่านสมาร์ทโฟนด้วยการสแกน QR Code (Mobile Web Remote)
 - **FR-4.1 Embedded Local Remote Server & Session Token (Backend — Rust):**
@@ -107,16 +121,17 @@
     2. **Hybrid D-Pad / Precision Trackpad Cursor Surface:**
        - ปุ่ม Pill ขนาดกะทัดรัดบนมุมแผ่นสัมผัสสำหรับสลับระหว่างโหมด **`ทิศทาง`** (ปัดหรือแตะขอบ `ขึ้น/ลง/ซ้าย/ขวา` และแตะกลาง `OK`) และโหมด **`เคอร์เซอร์`** (แสดงเด่นขึ้นเมื่อเปิดแอปสตรีมมิ่ง)
        - ในโหมด **`เคอร์เซอร์`**: ลาก 1 นิ้วขยับลูกศรเมาส์จริงแบบ Relative พร้อม Pointer Acceleration นุ่มนวล 60fps (`requestAnimationFrame`), แตะ 1 นิ้วส่งคลิกซ้าย (`Left Click`), ลาก 2 นิ้วขึ้น/ลงหมุนลูกกลิ้งเลื่อนหน้า (`Scroll Wheel`)
-    3. **Navigation & Media Row:** ปุ่ม `ย้อนกลับ (Back)`, `หน้าหลัก (Home)` และ `เล่น/หยุด (Play/Pause)` (เมื่ออยู่ใน DSSI Music ปุ่ม `เล่น/หยุด` ส่งคำสั่งตรงเข้า `mpv` IPC เพื่อควบคุมเพลงทันที)
+    3. **Navigation & Media Row:** แถวปุ่มควบคุม 4 ปุ่มเท่ากัน `[ ย้อนกลับ (Back) | หน้าหลัก (Home) | เล่น/หยุด (Play/Pause) | ตั้งค่า (Settings) ]` พร้อมปุ่มคีย์บอร์ดบน Header สำหรับส่งข้อความ/รหัสผ่าน Wi-Fi ไปยังทีวีอย่างปลอดภัย
     4. **Volume & Mute Controls:** ปุ่มลดเสียง `Vol -`, เพิ่มเสียง `Vol +` และปุ่ม `Mute` ที่ซิงก์ตัวเลข `%` เสียงจริงกับทีวีแบบสองทาง (Bidirectional Sync)
     5. **Quick Launchers:** ปุ่มลัดสั่งเปิด `YouTube`, `Netflix` และ `Music` จากหน้าจอมือถือได้โดยตรง
-- **FR-4.4 Dual-Context Command Routing (ควบคุมได้ทั้งหน้า Home และขณะเปิด YouTube/Netflix/DSSI Music):**
-  - **เมื่ออยู่บนหน้า Home Launcher (`activeApp == null`):** ส่งคำสั่งจากมือถือผ่าน Tauri Event ไปควบคุมการเลื่อน Focus การ์ดแอป การเปิด/ปิดแผ่นเมนู และการกดตกลงบน Lit UI โดยตรง
-  - **เมื่อกำลังใช้งานแอป (`activeApp != null`):**
+- **FR-4.4 Dual-Context & Overlay Smart Command Routing:**
+  - **เมื่ออยู่บนหน้า Home Launcher (`activeApp == null`):** ส่งคำสั่งจากมือถือผ่าน Tauri Event ไปควบคุมการเลื่อน Focus การ์ดแอป หน้า Full-Screen Settings และการกดตกลงบน Lit UI โดยตรง
+  - **เมื่อกำลังใช้งานแอปและเปิด Slide-Over Quick Settings Overlay อยู่:** คำสั่ง `Up`, `Down`, `Left`, `Right`, `Select`, `Back` และ `text_input` จากมือถือจะถูกส่งเข้าหน้าต่าง `"overlay"` เท่านั้น (ไม่ส่งทะลุไปยัง Chrome ด้านหลัง) จนกว่าจะปิด Overlay หรือกด `Home`
+  - **เมื่อกำลังใช้งานแอป (`activeApp != null` และปิด Overlay อยู่):**
     - ปุ่ม `Up`, `Down`, `Left`, `Right`, `OK` (`Enter`), `Back` (`Escape`), `Play/Pause` (`Space` หรือ `mpv` IPC toggle เมื่อเปิด DSSI Music): ฝั่ง Rust จำลองการกดปุ่มคีย์บอร์ดระดับ OS (Synthetic Keystroke ผ่าน `libxdo` แบบ Cached Handle บน Linux / `osascript` บน macOS) ส่งเข้าหน้าต่าง Chrome Kiosk เพื่อให้ควบคุม YouTube TV / Netflix / DSSI Music `/tv` ได้ทันที
     - คำสั่งโหมด **`เคอร์เซอร์`** (`mouse_move`, `mouse_click`, `mouse_scroll`): จำลองการขยับเมาส์ คลิก และ Scroll ระดับ OS อย่างปลอดภัย (บน Linux ผ่าน Cached `libxdo` + fallback `xdotool`; บน macOS Apple Silicon ผ่าน CoreGraphics FFI `CGEventCreateMouseEvent` / `CGEventCreateScrollWheelEvent`) พร้อม Clamp ค่าขอบเขตและแยก Bucket ของ Rate Limiter สำหรับ Pointer Stream (≤ 90 events/sec) ออกจากคำสั่งกดปุ่มทั่วไป (≤ 20 commands/sec)
     - ปุ่ม **`Home`:** เรียก `close_active_app()` เพื่อปิด Chrome (`SIGTERM`), พัก/ปิด DSSI Music (ถ้าเปิดอยู่) และสลับกลับมาหน้าหลักของทีวีทันที
-  - **คำสั่งระดับระบบ (ทำงานได้ทุกเวลา):** ปุ่ม `Vol +`, `Vol -`, `Mute` ปรับเสียงระบบจริงทันที และปุ่มลัด `YouTube` / `Netflix` / `Music` สั่งเปิดหรือสลับแอปได้จากทุกหน้า
+  - **คำสั่งระดับระบบ (ทำงานได้ทุกเวลา):** ปุ่ม `Vol +`, `Vol -`, `Mute` ปรับเสียงระบบจริงทันทีพร้อมแสดง Passive OSD HUD, ปุ่ม `ตั้งค่า` สลับเปิด/ปิด Dual-Mode Settings และปุ่มลัด `YouTube` / `Netflix` / `Music` สั่งเปิดหรือสลับแอปได้จากทุกหน้า
 
 ---
 
@@ -139,10 +154,24 @@
 | `launch_app` | `{ appId: "youtube" \| "netflix" \| "music" }` | `Result<(), String>` | ตรวจสอบและปิดแอปเก่า (ถ้ามี พร้อมพัก/ปิด DSSI Music เพื่อกันเสียงตีกัน) จากนั้นเตรียมบริการ (สำหรับ `music`) และ spawn `google-chrome-stable` พร้อมโปรไฟล์แยกและ flags เฉพาะตัวของแอปนั้น |
 | `close_active_app` | — | `Result<(), String>` | ส่งสัญญาณ `SIGTERM` ปิดโปรเซส Chrome ที่กำลังรันอยู่ (และพัก/ปิด DSSI Music หากเปิดอยู่) แล้วดึงหน้าต่าง Tauri กลับมา Focus (`window.set_focus()`) |
 | `get_active_app` | — | `Option<String>` | คืนค่าแอปที่กำลังเปิดอยู่ (`"youtube"` \| `"netflix"` \| `"music"` \| `null`) |
-| `get_audio_status` | — | `Result<AudioStatus, String>` | อ่านระดับเสียง (`volume`, `muted`) และรายชื่อ Audio Sinks ทั้งหมดพร้อมระบุตัวหลัก |
-| `set_volume` | `{ volume: u8 }` *(0–100)* | `Result<(), String>` | สั่งปรับระดับเสียงระบบพร้อมปลด Mute และ broadcast สถานะใหม่ไปยังรีโมทมือถือ |
-| `set_mute` | `{ muted: bool }` | `Result<(), String>` | สั่งเปิด/ปิดเสียงระบบและ broadcast สถานะใหม่ไปยังรีโมทมือถือ |
-| `set_audio_sink` | `{ sinkId: String }` | `Result<(), String>` | สลับช่องสัญญาณเสียงหลัก (เช่น ออก HDMI) |
+| `get_audio_status` | — | `Result<AudioStatus, String>` | อ่านระดับเสียง Output/Input (`volume`, `muted`, `inputVolume`, `inputMuted`) และรายชื่อ Sinks & Sources ทั้งหมด |
+| `set_volume` | `{ volume: u8 }` *(0–100)* | `Result<(), String>` | สั่งปรับระดับเสียง Output พร้อมปลด Mute และ broadcast สถานะใหม่ไปยังหน้าต่างและรีโมท |
+| `set_mute` | `{ muted: bool }` | `Result<(), String>` | สั่งเปิด/ปิดเสียง Output และ broadcast สถานะใหม่ไปยังหน้าต่างและรีโมท |
+| `set_audio_sink` | `{ sinkId: String }` | `Result<(), String>` | สลับช่องสัญญาณเสียงออกหลัก (เช่น ออก HDMI) และแสดง Passive HUD หากเปิดแอปอยู่ |
+| `set_input_volume` | `{ volume: u8 }` *(0–100)* | `Result<(), String>` | ปรับระดับเสียงไมโครโฟน (`@DEFAULT_AUDIO_SOURCE@`) |
+| `set_input_mute` | `{ muted: bool }` | `Result<(), String>` | สลับ Mute ไมโครโฟน |
+| `set_audio_source` | `{ sourceId: String }` | `Result<(), String>` | สลับอุปกรณ์ Input Source (ไมโครโฟน) หลัก |
+| `get_wifi_status` | `{ rescan?: bool }` | `Result<WifiStatus, String>` | อ่านสถานะ Wi-Fi, ชื่อเครือข่ายปัจจุบัน, IP และรายการเครือข่ายรอบข้างผ่าน `nmcli` |
+| `set_wifi_enabled` | `{ enabled: bool }` | `Result<(), String>` | เปิด/ปิดวิทยุ Wi-Fi (`nmcli radio wifi on\|off`) |
+| `connect_wifi` | `{ ssid: String, password?: String }` | `Result<(), String>` | เชื่อมต่อ Wi-Fi (ทั้งที่บันทึกไว้หรือด้วยรหัสผ่านใหม่ โดยไม่ log รหัสผ่าน) |
+| `disconnect_wifi` | `{ ssid: String }` | `Result<(), String>` | ตัดการเชื่อมต่อ Wi-Fi ปัจจุบัน |
+| `get_bluetooth_status` | — | `Result<BluetoothStatus, String>` | อ่านสถานะ Bluetooth และรายการอุปกรณ์ Paired/Connected/Discovered |
+| `set_bluetooth_power` | `{ powered: bool }` | `Result<(), String>` | เปิด/ปิด Bluetooth (`rfkill unblock` + `bluetoothctl power on\|off`) |
+| `scan_bluetooth_devices` | — | `Result<BluetoothStatus, String>` | สแกนหาอุปกรณ์ Bluetooth รอบข้างแบบไม่บล็อกเธรดหลัก (`--timeout 6 scan on`) |
+| `connect_bluetooth_device` | `{ mac: String }` | `Result<(), String>` | จับคู่และเชื่อมต่ออุปกรณ์ Bluetooth (validate MAC address เข้มงวด) |
+| `disconnect_bluetooth_device` | `{ mac: String }` | `Result<(), String>` | ตัดการเชื่อมต่ออุปกรณ์ Bluetooth |
+| `toggle_settings` | — | `Result<(), String>` | สลับเปิด/ปิดระบบ Settings แบบ Dual-Mode (`main` หรือ `overlay`) |
+| `close_overlay_settings` | — | `Result<(), String>` | ปิด Slide-Over Quick Settings Overlay และคืน Focus กลับ Chrome |
 | `get_remote_info` | — | `Result<RemoteServerInfo, String>` | คืนค่า `{ url, qrSvg, ip, port, token, connectedCount }` สำหรับแสดงในหน้าต่างสแกน QR Code |
 | `regenerate_remote_token` | — | `Result<RemoteServerInfo, String>` | สุ่ม Token ใหม่ ตัดการเชื่อมต่อ WebSocket ของรีโมทเดิมทั้งหมด และคืนค่า QR Code ใหม่ |
 | `quit_launcher` | — | `Result<(), String>` | ปิด Remote Server + เคลียร์โปรเซสลูกทั้งหมด (`Chrome` + `dssi-music` ที่ spawn ไว้ + `systemd-inhibit`) แล้วสั่งปิดแอป Tauri |
@@ -153,8 +182,12 @@
 | :--- | :--- | :--- |
 | `app-state-changed` | `{ activeApp: "youtube" \| "netflix" \| "music" \| null }` | แจ้ง Lit Frontend เมื่อแอปเริ่มทำงานหรือปิดตัวลง |
 | `remote-clients-changed` | `{ connectedCount: number }` | แจ้ง Lit Frontend เมื่อมีมือถือเชื่อมต่อหรือหลุดจาก WebSocket เพื่ออัปเดตไฟสถานะบน Topbar และแผ่น QR Code |
-| `remote-command` | `{ action: "up" \| "down" \| "left" \| "right" \| "select" \| "back" }` | ส่งปุ่มควบคุมจากมือถือให้ Lit Frontend ประมวลผลเมื่ออยู่บนหน้า Home Launcher (`activeApp == null`) |
-| `audio-state-changed` | `AudioStatus` | ซิงก์ค่าระดับเสียง/Mute บนหน้าจอทีวีทันทีเมื่อผู้ใช้กดปรับเสียงจากรีโมทมือถือ |
+| `remote-command` | `{ action: "up" \| "down" \| "left" \| "right" \| "select" \| "back" \| "home" \| "play_pause" }` | ส่งปุ่มควบคุมจากมือถือให้ Lit Frontend (`main` เมื่ออยู่ Home หรือ `overlay` เมื่อเปิด Quick Settings) |
+| `audio-state-changed` | `AudioStatus` | ซิงก์ค่าระดับเสียง Output/Input บนหน้าจอทีวีและ Overlay ทันทีเมื่อมีการเปลี่ยนแปลง |
+| `osd-hud` | `{ kind: "volume" \| "mute" \| "sink" \| "remote" \| "play_pause", volume: number, muted: bool, label: string }` | แสดงแถบ Passive OSD HUD มุมขวาบนของหน้าต่าง `overlay` โดยไม่แย่ง Focus |
+| `overlay-settings-changed` | `{ open: boolean }` | เปิดหรือปิด Slide-Over Quick Settings บนหน้าต่าง `overlay` |
+| `settings-toggle` | `null` | สลับเปิด/ปิดหน้า Full-Screen Settings บนหน้าต่าง `main` |
+| `remote-text-input` | `{ text: string }` | ส่งข้อความ/รหัสผ่าน Wi-Fi จากมือถือเข้าสู่ช่องกรอกรหัสผ่านที่เปิดอยู่ |
 
 ### 4.3 Mobile Remote HTTP & WebSocket Protocol (`LAN Browser ↔ Rust`)
 
@@ -163,6 +196,8 @@
   - **Phone → TV (Client Message):**
     - `{ "type": "nav", "key": "up" | "down" | "left" | "right" | "select" | "back" | "home" | "play_pause" }`
     - `{ "type": "volume", "delta": -5 | 5 }` หรือ `{ "type": "mute_toggle" }`
+    - `{ "type": "settings_toggle" }`
+    - `{ "type": "text_input", "text": "..." }` *(สูงสุด 128 bytes, ห้ามมี control characters)*
     - `{ "type": "launch", "appId": "youtube" | "netflix" | "music" }`
     - `{ "type": "mouse_move", "dx": -250..250, "dy": -250..250 }` *(บังคับ Clamp ฝั่งเซิร์ฟเวอร์)*
     - `{ "type": "mouse_click", "button": "left" | "right" }`

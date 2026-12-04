@@ -15,6 +15,9 @@ pub struct AudioStatus {
     pub volume: u8,
     pub muted: bool,
     pub sinks: Vec<AudioSink>,
+    pub input_volume: u8,
+    pub input_muted: bool,
+    pub sources: Vec<AudioSink>,
 }
 
 /// Produces a concise label for the topbar audio pill (e.g., `HDMI`, `Speakers`, `Bluetooth`).
@@ -52,6 +55,40 @@ pub fn classify_sink_short(name: &str, is_bluetooth_device: bool) -> String {
     format!("{}…", truncated.trim_end())
 }
 
+/// Produces a concise label for audio input devices (e.g., `Headset`, `Bluetooth`, `USB Mic`, `Built-in Mic`).
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub fn classify_source_short(name: &str, is_bluetooth_device: bool) -> String {
+    let lower = name.to_lowercase();
+    if lower.contains("headset") || lower.contains("handsfree") {
+        return "Headset".to_string();
+    }
+    if is_bluetooth_device || lower.contains("bluetooth") || lower.contains("bluez") {
+        return "Bluetooth".to_string();
+    }
+    if lower.contains("usb") {
+        return "USB Mic".to_string();
+    }
+    if lower.contains("webcam") || lower.contains("camera") {
+        return "Webcam".to_string();
+    }
+    if lower.contains("digital")
+        || lower.contains("built-in")
+        || lower.contains("internal")
+        || lower.contains("analog")
+        || lower.contains("microphone")
+        || lower.contains("mic")
+    {
+        return "Built-in Mic".to_string();
+    }
+
+    let char_count = name.chars().count();
+    if char_count <= 14 {
+        return name.trim().to_string();
+    }
+    let truncated: String = name.chars().take(12).collect();
+    format!("{}…", truncated.trim_end())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,6 +104,14 @@ mod tests {
                 short: "HDMI".to_string(),
                 is_default: true,
             }],
+            input_volume: 80,
+            input_muted: false,
+            sources: vec![AudioSink {
+                id: "59".to_string(),
+                name: "Built-in Digital Microphone".to_string(),
+                short: "Built-in Mic".to_string(),
+                is_default: true,
+            }],
         };
         let val = serde_json::to_value(&status).unwrap();
         assert_eq!(
@@ -78,6 +123,14 @@ mod tests {
                     "id": "55",
                     "name": "HDMI Output",
                     "short": "HDMI",
+                    "isDefault": true
+                }],
+                "inputVolume": 80,
+                "inputMuted": false,
+                "sources": [{
+                    "id": "59",
+                    "name": "Built-in Digital Microphone",
+                    "short": "Built-in Mic",
                     "isDefault": true
                 }]
             })
