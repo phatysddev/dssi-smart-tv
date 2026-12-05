@@ -1,0 +1,13 @@
+{
+  "id": "snake",
+  "name": "Cyber Snake",
+  "description": "เจ้างูไซเบอร์เก็บพลังงาน เล่นคนเดียวทำสถิติ หรือดวล 2 คนในสนามเดียว",
+  "minPlayers": 1,
+  "maxPlayers": 2,
+  "entry": "index.html",
+  "controller": {
+    "stick": "dpad",
+    "buttons": ["a", "b"]
+  },
+  "sdk": 1
+}

@@ -3,6 +3,7 @@ mod bluetooth;
 mod commands;
 mod config;
 mod error;
+mod game;
 mod inhibitor;
 mod launcher;
 mod network;
@@ -18,6 +19,10 @@ use commands::bluetooth_commands::{
     connect_bluetooth_device, disconnect_bluetooth_device, get_bluetooth_status,
     scan_bluetooth_devices, set_bluetooth_power,
 };
+use commands::game_commands::{
+    end_game_session, game_pad_vibrate, get_game_session, list_games, start_game_session,
+    TauriGameBridge,
+};
 use commands::network_commands::{connect_wifi, disconnect_wifi, get_wifi_status, set_wifi_enabled};
 use commands::overlay_commands::{close_overlay_settings, toggle_settings};
 use commands::remote_commands::{get_remote_info, regenerate_remote_token};
@@ -26,9 +31,9 @@ use config::AppConfig;
 use inhibitor::InhibitorGuard;
 use launcher::AppLauncher;
 use overlay::OverlayManager;
-use remote::{RemoteServer, TauriRemoteBridge};
+use remote::{NavKey, RemoteCommandPayload, RemoteServer, TauriRemoteBridge, REMOTE_COMMAND_EVENT};
 use std::sync::Arc;
-use tauri::{Manager, RunEvent, WindowEvent};
+use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -37,6 +42,10 @@ pub fn run() {
     let launcher = AppLauncher::new(&config);
     let inhibitor = InhibitorGuard::start();
     let overlay_manager = OverlayManager::new();
+    let game_hub = game::GameHub::new(
+        game::registry::resolve_games_dir(config.games_dir.clone()),
+        Arc::new(game::NoopGameBridge),
+    );
 
     let alt_s_shortcut = Shortcut::new(Some(Modifiers::ALT), Code::KeyS);
 
@@ -45,6 +54,7 @@ pub fn run() {
         .manage(launcher)
         .manage(inhibitor)
         .manage(overlay_manager)
+        .manage(game_hub)
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, shortcut, event| {
@@ -56,7 +66,20 @@ pub fn run() {
                                 overlay.toggle_settings(app, &launcher);
                             }
                         } else if let Some(launcher) = app.try_state::<AppLauncher>() {
-                            let _ = launcher.close_active_app(app);
+                            if launcher.active_app_id().is_some() {
+                                let _ = launcher.close_active_app(app);
+                            } else {
+                                if let Some(hub) = app.try_state::<game::GameHub>() {
+                                    hub.end_session();
+                                }
+                                let _ = app.emit_to(
+                                    "main",
+                                    REMOTE_COMMAND_EVENT,
+                                    RemoteCommandPayload {
+                                        action: NavKey::Home,
+                                    },
+                                );
+                            }
                         }
                     }
                 })
@@ -92,7 +115,9 @@ pub fn run() {
                     launcher_state,
                     overlay_state,
                 ));
-                match RemoteServer::start(&cfg, bridge) {
+                let hub = app.state::<game::GameHub>().inner().clone();
+                hub.set_bridge(Arc::new(TauriGameBridge::new(app.handle().clone())));
+                match RemoteServer::start(&cfg, bridge, hub) {
                     Ok(server) => {
                         app.manage(server);
                     }
@@ -145,6 +170,11 @@ pub fn run() {
             toggle_settings,
             get_remote_info,
             regenerate_remote_token,
+            list_games,
+            start_game_session,
+            get_game_session,
+            end_game_session,
+            game_pad_vibrate,
             quit_launcher
         ])
         .build(tauri::generate_context!())

@@ -13,6 +13,9 @@ pub fn quit_launcher(app: AppHandle) -> AppResult<()> {
 
 /// Performs deterministic shutdown of all managed child processes and local servers (NFR-3).
 pub fn cleanup_all(app: &AppHandle) {
+    if let Some(hub) = app.try_state::<crate::game::GameHub>() {
+        hub.end_session();
+    }
     if let Some(remote) = app.try_state::<RemoteServer>() {
         remote.shutdown();
     }

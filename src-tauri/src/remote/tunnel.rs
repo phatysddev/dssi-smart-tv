@@ -63,7 +63,12 @@ pub struct RemoteTunnel {
 impl RemoteTunnel {
     /// Starts the requested public tunnel provider in a background thread (non-blocking).
     /// Calls `on_update` whenever the public endpoint becomes ready or unavailable.
-    pub fn start<F>(mode: RemoteTunnelMode, local_port: u16, on_update: F) -> Self
+    pub fn start<F>(
+        mode: RemoteTunnelMode,
+        local_port: u16,
+        probe_id: Option<String>,
+        on_update: F,
+    ) -> Self
     where
         F: Fn(Option<(String, TunnelProvider)>, TunnelStatus) + Send + Sync + 'static,
     {
@@ -84,7 +89,7 @@ impl RemoteTunnel {
         let worker = thread::Builder::new()
             .name("dssi-remote-tunnel".to_string())
             .spawn(move || {
-                run_tunnel_supervisor(mode, local_port, stop_ref, child_ref, on_update);
+                run_tunnel_supervisor(mode, local_port, probe_id, stop_ref, child_ref, on_update);
             })
             .ok();
 
@@ -128,6 +133,7 @@ impl Drop for RemoteTunnel {
 fn run_tunnel_supervisor<F>(
     mode: RemoteTunnelMode,
     local_port: u16,
+    probe_id: Option<String>,
     stop_flag: Arc<AtomicBool>,
     child_slot: Arc<Mutex<Option<Child>>>,
     on_update: F,
@@ -142,6 +148,32 @@ fn run_tunnel_supervisor<F>(
                     thread::sleep(Duration::from_millis(250));
                 }
                 return;
+            }
+        } else if let Some(ref pid) = probe_id {
+            // Non-operator users (e.g. kiosk user `smarttv`) cannot call `tailscale funnel status --json`,
+            // so read `Self.DNSName` via `tailscale status --json` and verify Funnel end-to-end via `/_probe`.
+            thread::sleep(Duration::from_millis(150));
+            for attempt in 0..3 {
+                if stop_flag.load(Ordering::SeqCst) {
+                    return;
+                }
+                if let Some(dns_name) = query_tailscale_dns_name() {
+                    if let Some(url) = probe_tailscale_funnel_url(&dns_name, pid) {
+                        on_update(Some((url, TunnelProvider::Tailscale)), TunnelStatus::Ready);
+                        while !stop_flag.load(Ordering::SeqCst) {
+                            thread::sleep(Duration::from_millis(250));
+                        }
+                        return;
+                    }
+                }
+                if attempt < 2 {
+                    for _ in 0..6 {
+                        if stop_flag.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        thread::sleep(Duration::from_millis(250));
+                    }
+                }
             }
         }
     }
@@ -515,6 +547,82 @@ fn inspect_tailscale_funnel(local_port: u16) -> Option<TailscaleFunnelInspect> {
     parse_tailscale_funnel_status_json(&stdout, local_port)
 }
 
+/// Extracts and validates the local node's `.ts.net` hostname from `tailscale status --json`.
+/// Works for non-operator users when `tailscale funnel status --json` is restricted by permissions.
+pub(crate) fn parse_tailscale_status_dns_name(raw: &str) -> Option<String> {
+    let root: Value = serde_json::from_str(raw).ok()?;
+    let backend_state = root.get("BackendState").and_then(Value::as_str)?;
+    if !backend_state.eq_ignore_ascii_case("Running") {
+        return None;
+    }
+
+    let raw_dns = root
+        .get("Self")
+        .and_then(|s| s.get("DNSName"))
+        .and_then(Value::as_str)?;
+    let trimmed = raw_dns.trim().trim_end_matches('.').to_ascii_lowercase();
+    let valid_url = extract_tailscale_funnel_url(&format!("https://{trimmed}"))?;
+    Some(valid_url.strip_prefix("https://")?.to_string())
+}
+
+fn query_tailscale_dns_name() -> Option<String> {
+    let bin = find_tailscale_binary()?;
+    let mut cmd = Command::new(&bin);
+    sanitize_child_env(&mut cmd);
+    let output = cmd
+        .args(["status", "--json"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    parse_tailscale_status_dns_name(&stdout)
+}
+
+fn probe_tailscale_funnel_url(dns_name: &str, probe_id: &str) -> Option<String> {
+    let curl_bin =
+        find_binary_in_path(&["curl"], &["/usr/bin/curl", "/usr/local/bin/curl"])?;
+    let expected_body = format!("dssi-remote:{probe_id}");
+
+    for port in [8443u16, 10000, 443] {
+        let candidate = if port == 443 {
+            format!("https://{dns_name}")
+        } else {
+            format!("https://{dns_name}:{port}")
+        };
+        let probe_url = format!("{candidate}/_probe");
+        let mut cmd = Command::new(&curl_bin);
+        sanitize_child_env(&mut cmd);
+        let Ok(output) = cmd
+            .args([
+                "-4",
+                "-fsS",
+                "--connect-timeout",
+                "3",
+                "--max-time",
+                "4",
+                &probe_url,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+        else {
+            continue;
+        };
+        if output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == expected_body
+        {
+            return Some(candidate);
+        }
+    }
+
+    None
+}
+
 /// Returns `true` when `cloudflared` logs that an edge tunnel connection is actually registered.
 pub(crate) fn is_cloudflare_tunnel_registered(line: &str) -> bool {
     line.to_ascii_lowercase()
@@ -812,6 +920,30 @@ mod tests {
                 free_https_port: None,
             })
         );
+    }
+
+    #[test]
+    fn parses_tailscale_status_dns_name_and_rejects_non_running_or_invalid_hosts() {
+        let running = r#"{
+            "BackendState": "Running",
+            "Self": { "DNSName": "PhatYSD.Tail498B15.ts.net." }
+        }"#;
+        assert_eq!(
+            parse_tailscale_status_dns_name(running).as_deref(),
+            Some("phatysd.tail498b15.ts.net")
+        );
+
+        let stopped = r#"{
+            "BackendState": "Stopped",
+            "Self": { "DNSName": "phatysd.tail498b15.ts.net." }
+        }"#;
+        assert_eq!(parse_tailscale_status_dns_name(stopped), None);
+
+        let invalid = r#"{
+            "BackendState": "Running",
+            "Self": { "DNSName": "evil.example.com." }
+        }"#;
+        assert_eq!(parse_tailscale_status_dns_name(invalid), None);
     }
 
     #[cfg(unix)]

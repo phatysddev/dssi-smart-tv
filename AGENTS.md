@@ -58,7 +58,8 @@ dssi-smart-tv/
 │       ├── osd-hud.ts              # Passive OSD HUD Pill มุมขวาบน (ไม่แย่ง Focus)
 │       ├── settings-view.ts        # Dual-Mode System Settings (Full-Screen 2-column & Slide-Over Overlay)
 │       ├── status-bar.ts           # ปุ่ม Remote QR, สถานะเสียง/Audio Sink, ปุ่ม Settings, ปุ่ม Exit, นาฬิกา
-│       ├── app-card.ts             # การ์ดแอปขนาดใหญ่ (YouTube, Netflix, DSSI Music) พร้อม Focus/Loading states
+│       ├── app-card.ts             # การ์ดแอปขนาดใหญ่ (YouTube, Netflix, DSSI Music, Games) พร้อม Focus/Loading states
+│       ├── game-hub.ts             # หน้ารายการเกม, QR Lobby จับคู่จอย P1/P2 และ Sandboxed Game Host iframe
 │       ├── remote-sheet.ts         # แผ่นแสดง QR Code (sandboxed <img data:image/svg+xml>)
 │       ├── audio-sheet.ts          # แผ่นปรับเสียง Mute และสลับช่องสัญญาณออก
 │       ├── exit-dialog.ts          # กล่องยืนยันออกจากโหมดทีวี
@@ -78,6 +79,7 @@ dssi-smart-tv/
         │   ├── mod.rs
         │   ├── app_commands.rs     # launch_app, close_active_app, get_active_app
         │   ├── audio_commands.rs   # get_audio_status, set_volume/mute/sink, set_input_volume/mute/source
+        │   ├── game_commands.rs    # list_games, start/get/end_game_session, game_pad_vibrate
         │   ├── network_commands.rs # get_wifi_status, set_wifi_enabled, connect_wifi, disconnect_wifi
         │   ├── bluetooth_commands.rs # get_bluetooth_status, set_bluetooth_power, scan/connect/disconnect
         │   ├── overlay_commands.rs # toggle_settings, close_overlay_settings
@@ -108,6 +110,10 @@ dssi-smart-tv/
         │   └── mod.rs              # `OverlayManager`: non-focusing Passive OSD HUD, Dual-Mode Settings & Smart Remote Routing
         ├── inhibitor/
         │   └── mod.rs              # Sleep inhibition (`systemd-inhibit` / `caffeinate -d -i`)
+        ├── game/
+        │   ├── mod.rs              # `GameHub`: ห้องเกม, สล็อตผู้เล่น P1/P2, CSPRNG room token & input/vibrate routing
+        │   ├── protocol.rs         # Typed `PadButton`, `PadClientMessage`, axis clamping & IPC payloads
+        │   └── registry.rs         # สแกนและ validate `games/*/manifest.json` + safe loopback asset resolution
         └── remote/
             ├── mod.rs              # Public facade (`RemoteServer`, `RemoteBridge`, `TauriRemoteBridge`)
             ├── server.rs           # Axum HTTP + WebSocket server, security headers & graceful shutdown
@@ -206,6 +212,11 @@ dssi-smart-tv/
 - `get_remote_info() -> Result<RemoteServerInfo, String>`
   - โครงสร้าง `RemoteServerInfo`: `{ url: String, qrSvg: String, ip: String, port: u16, token: String, connectedCount: usize, publicUrl?: string | null, localUrl?: string, tunnelProvider?: "cloudflare" | "tailscale" | "custom" | null, tunnelStatus?: "ready" | "connecting" | "disabled" | "unavailable" }`
 - `regenerate_remote_token() -> Result<RemoteServerInfo, String>`
+- `list_games() -> Result<Vec<GameManifest>, String>`
+- `start_game_session({ gameId: String }) -> Result<GameSessionInfo, String>`
+- `get_game_session() -> Result<GameSessionInfo, String>`
+- `end_game_session() -> Result<(), String>`
+- `game_pad_vibrate({ slot: u8, ms: u16 }) -> Result<(), String>`
 - `quit_launcher() -> Result<(), String>`
 - **Events (`Backend -> Frontend`):**
   - `app-state-changed`: `{ activeApp: "youtube" | "netflix" | "music" | null }`
@@ -217,6 +228,8 @@ dssi-smart-tv/
   - `overlay-settings-changed`: `{ open: bool }`
   - `settings-toggle`: `()`
   - `remote-text-input`: `{ text: string }`
+  - `game-input`: `{ slot: u8, kind: "button" | "axis", button?: PadButton, pressed?: bool, x?: f32, y?: f32 }`
+  - `game-players`: `{ gameId: Option<String>, players: Vec<{ slot: u8, connected: bool }> }`
 
 ---
 

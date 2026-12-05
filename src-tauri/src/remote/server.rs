@@ -4,8 +4,8 @@ use crate::config::{
 };
 use crate::error::{AppError, AppResult};
 use crate::remote::auth::{
-    client_ip_for_rate_limit, constant_time_eq, generate_session_token, validate_host_header,
-    validate_ws_origin,
+    client_ip_for_rate_limit, constant_time_eq, generate_session_token,
+    is_tailscale_funnel_host_header, validate_host_header, validate_ws_origin,
 };
 use crate::remote::protocol::{
     clamp_mouse_delta, clamp_mouse_scroll, ClientMessage, RemoteServerInfo, RemoteStateMessage,
@@ -15,6 +15,12 @@ use crate::remote::qr::generate_qr_svg;
 use crate::remote::rate_limit::{AuthRateLimiter, ClientRateLimiters, CommandCategory};
 use crate::remote::tunnel::{RemoteTunnel, TunnelProvider, TunnelStatus};
 use crate::remote::RemoteBridge;
+use crate::game::protocol::{GameJoinSlot, GameSessionInfo, PadClientMessage, PadWsQuery};
+use crate::game::registry::{content_type_for, resolve_asset};
+use crate::game::{GameHub, NoopGameBridge, PadOutbound};
+use crate::remote::rate_limit::CommandRateLimiter;
+use crate::config::{GAME_PAD_MAX_AXIS_EVENTS_PER_SEC, GAME_PAD_MAX_BUTTON_EVENTS_PER_SEC};
+use axum::extract::Path as AxumPath;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -30,6 +36,12 @@ use std::thread::{self, JoinHandle};
 use tokio::sync::{broadcast, watch};
 
 const REMOTE_UI_HTML: &str = include_str!("assets/remote_ui.html");
+
+const GAMEPAD_UI_HTML: &str = include_str!("assets/gamepad_ui.html");
+const GAME_SDK_JS: &str = include_str!("../../../sdk/dssi-game-sdk.js");
+
+/// CSP for game assets served to the sandboxed Game Host iframe (loopback only).
+const GAME_ASSET_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'";
 
 const REMOTE_UI_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' data:";
 
@@ -57,6 +69,7 @@ struct SharedState {
     bind_addr: IpAddr,
     port: u16,
     max_clients: usize,
+    probe_id: String,
     token_state: RwLock<TokenState>,
     public_endpoint: RwLock<PublicEndpointState>,
     clients: Mutex<HashMap<u64, u64>>,
@@ -64,6 +77,7 @@ struct SharedState {
     auth_limiter: AuthRateLimiter,
     broadcast_tx: broadcast::Sender<ServerBroadcast>,
     bridge: Arc<dyn RemoteBridge>,
+    game_hub: GameHub,
 }
 
 impl SharedState {
@@ -227,14 +241,19 @@ pub struct RemoteServer {
 
 impl RemoteServer {
     /// Starts the embedded server using validated `AppConfig` settings (`DSSI_REMOTE_*`).
-    pub fn start(config: &AppConfig, bridge: Arc<dyn RemoteBridge>) -> AppResult<Self> {
-        Self::start_with_full_options(
+    pub fn start(
+        config: &AppConfig,
+        bridge: Arc<dyn RemoteBridge>,
+        game_hub: GameHub,
+    ) -> AppResult<Self> {
+        Self::start_inner(
             config.remote_bind_addr,
             config.remote_port,
             config.remote_max_clients,
             config.remote_tunnel,
             config.remote_public_url.clone(),
             bridge,
+            game_hub,
         )
     }
 
@@ -264,6 +283,26 @@ impl RemoteServer {
         tunnel_mode: RemoteTunnelMode,
         configured_public_url: Option<String>,
         bridge: Arc<dyn RemoteBridge>,
+    ) -> AppResult<Self> {
+        Self::start_inner(
+            bind_addr,
+            preferred_port,
+            max_clients,
+            tunnel_mode,
+            configured_public_url,
+            bridge,
+            GameHub::new(None, Arc::new(NoopGameBridge)),
+        )
+    }
+
+    fn start_inner(
+        bind_addr: IpAddr,
+        preferred_port: u16,
+        max_clients: usize,
+        tunnel_mode: RemoteTunnelMode,
+        configured_public_url: Option<String>,
+        bridge: Arc<dyn RemoteBridge>,
+        game_hub: GameHub,
     ) -> AppResult<Self> {
         let std_listener = bind_listener_with_fallback(bind_addr, preferred_port)?;
         std_listener.set_nonblocking(true).map_err(|err| {
@@ -305,6 +344,7 @@ impl RemoteServer {
             }
         };
 
+        let probe_id = generate_session_token();
         let token = generate_session_token();
         let (broadcast_tx, _) = broadcast::channel(WS_BROADCAST_CAPACITY);
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
@@ -314,6 +354,7 @@ impl RemoteServer {
             bind_addr,
             port,
             max_clients: max_clients.max(1),
+            probe_id,
             token_state: RwLock::new(TokenState { token, epoch: 1 }),
             public_endpoint: RwLock::new(initial_endpoint),
             clients: Mutex::new(HashMap::new()),
@@ -321,6 +362,7 @@ impl RemoteServer {
             auth_limiter: AuthRateLimiter::default(),
             broadcast_tx,
             bridge,
+            game_hub,
         });
 
         let server_state = Arc::clone(&shared);
@@ -350,7 +392,11 @@ impl RemoteServer {
 
                     let router = Router::new()
                         .route("/", get(handle_index))
+                        .route("/_probe", get(handle_probe))
                         .route("/ws", get(handle_ws_upgrade))
+                        .route("/game", get(handle_gamepad_index))
+                        .route("/game/ws", get(handle_pad_ws_upgrade))
+                        .route("/games/{id}/{*path}", get(handle_game_asset))
                         .with_state(server_state);
 
                     let service = router.into_make_service_with_connect_info::<SocketAddr>();
@@ -377,6 +423,7 @@ impl RemoteServer {
             Some(RemoteTunnel::start(
                 tunnel_mode,
                 port,
+                Some(shared.probe_id.clone()),
                 move |endpoint, status| {
                     {
                         let mut guard = tunnel_shared
@@ -420,6 +467,41 @@ impl RemoteServer {
 
     pub fn regenerate_token(&self) -> AppResult<RemoteServerInfo> {
         self.shared.regenerate_token()
+    }
+
+    /// Builds join URLs + QR codes for the active game session (`FR-6`).
+    pub fn game_session_info(&self) -> AppResult<GameSessionInfo> {
+        let active = self
+            .shared
+            .game_hub
+            .active()
+            .ok_or_else(|| AppError::InvalidInput("ไม่มีเกมที่กำลังเล่นอยู่".to_string()))?;
+        let base = self
+            .shared
+            .current_public_url()
+            .unwrap_or_else(|| format!("http://{}:{}", self.shared.ip, self.shared.port));
+        let slots = active
+            .connected
+            .iter()
+            .enumerate()
+            .map(|(i, connected)| {
+                let slot = u8::try_from(i + 1).unwrap_or(u8::MAX);
+                let url = format!("{base}/game?t={}&s={slot}", active.token);
+                Ok(GameJoinSlot {
+                    slot,
+                    qr_svg: generate_qr_svg(&url)?,
+                    url,
+                    connected: *connected,
+                })
+            })
+            .collect::<AppResult<Vec<_>>>()?;
+        let game_origin = format!("http://127.0.0.1:{}", self.shared.port);
+        Ok(GameSessionInfo {
+            game_url: format!("{game_origin}/games/{}/{}", active.game.id, active.game.entry),
+            game_origin,
+            game: active.game,
+            slots,
+        })
     }
 
     pub fn notify_state_changed(&self) {
@@ -492,6 +574,38 @@ async fn handle_index(headers: HeaderMap, State(shared): State<Arc<SharedState>>
         header::CACHE_CONTROL,
         HeaderValue::from_static("no-store"),
     );
+    response
+}
+
+async fn handle_probe(
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    State(shared): State<Arc<SharedState>>,
+) -> Response {
+    if !peer_addr.ip().is_loopback() {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+
+    let public_url = shared.current_public_url();
+    let host_allowed = validate_host_header(
+        &headers,
+        &shared.ip,
+        shared.bind_addr,
+        shared.port,
+        public_url.as_deref(),
+    ) || headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(is_tailscale_funnel_host_header);
+
+    if !host_allowed {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+
+    let mut response = (StatusCode::OK, format!("dssi-remote:{}", shared.probe_id)).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
 
@@ -717,6 +831,225 @@ fn dispatch_client_command(shared: &SharedState, cmd: ClientMessage) {
             if dy != 0 {
                 shared.bridge.on_mouse_scroll(dy);
             }
+        }
+    }
+}
+
+fn apply_hardened_headers(response: &mut Response, csp: &'static str) {
+    let hdrs = response.headers_mut();
+    hdrs.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(csp));
+    hdrs.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    hdrs.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    hdrs.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+}
+
+/// Serves the phone gamepad UI (`/game?t=<room token>&s=<slot>`).
+async fn handle_gamepad_index(headers: HeaderMap, State(shared): State<Arc<SharedState>>) -> Response {
+    let public_url = shared.current_public_url();
+    if !validate_host_header(&headers, &shared.ip, shared.bind_addr, shared.port, public_url.as_deref()) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+    let mut response = Html(GAMEPAD_UI_HTML).into_response();
+    apply_hardened_headers(&mut response, REMOTE_UI_CSP);
+    response
+        .headers_mut()
+        .insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    response
+}
+
+/// Loopback-only static file server for the Game Host iframe + SDK.
+/// Rejects tunnel-forwarded traffic (Host must be exactly `127.0.0.1:<port>`, no proxy headers).
+async fn handle_game_asset(
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath((id, path)): AxumPath<(String, String)>,
+    State(shared): State<Arc<SharedState>>,
+) -> Response {
+    let expected_host = format!("127.0.0.1:{}", shared.port);
+    let host_ok = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|h| h.eq_ignore_ascii_case(&expected_host));
+    let proxied = ["cf-connecting-ip", "x-forwarded-for", "tailscale-user-login", "forwarded"]
+        .iter()
+        .any(|h| headers.contains_key(*h));
+    if !peer_addr.ip().is_loopback() || !host_ok || proxied {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+
+    if id == "_sdk" {
+        if path != "dssi-game-sdk.js" {
+            return (StatusCode::NOT_FOUND, "Not found").into_response();
+        }
+        let mut response = (
+            [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+            GAME_SDK_JS,
+        )
+            .into_response();
+        apply_hardened_headers(&mut response, GAME_ASSET_CSP);
+        return response;
+    }
+
+    // Only the currently active game is served.
+    let active_ok = shared.game_hub.active().is_some_and(|a| a.game.id == id);
+    let Some(dir) = shared.game_hub.games_dir().filter(|_| active_ok) else {
+        return (StatusCode::NOT_FOUND, "Not found").into_response();
+    };
+    let Some(file) = resolve_asset(&dir, &id, &path) else {
+        return (StatusCode::NOT_FOUND, "Not found").into_response();
+    };
+    match tokio::fs::read(&file).await {
+        Ok(bytes) => {
+            let mut response =
+                ([(header::CONTENT_TYPE, content_type_for(&file))], bytes).into_response();
+            apply_hardened_headers(&mut response, GAME_ASSET_CSP);
+            // Game docs run in an opaque-origin sandbox; allow them to fetch() their own assets.
+            response.headers_mut().insert(
+                header::ACCESS_CONTROL_ALLOW_ORIGIN,
+                HeaderValue::from_static("*"),
+            );
+            response
+        }
+        Err(_) => (StatusCode::NOT_FOUND, "Not found").into_response(),
+    }
+}
+
+async fn handle_pad_ws_upgrade(
+    ws: WebSocketUpgrade,
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(query): Query<PadWsQuery>,
+    State(shared): State<Arc<SharedState>>,
+) -> Response {
+    let public_url = shared.current_public_url();
+    if !validate_host_header(&headers, &shared.ip, shared.bind_addr, shared.port, public_url.as_deref()) {
+        return (StatusCode::FORBIDDEN, "Invalid Host header").into_response();
+    }
+    if !validate_ws_origin(&headers, &shared.ip, shared.bind_addr, shared.port, public_url.as_deref()) {
+        return (StatusCode::FORBIDDEN, "Invalid Origin header").into_response();
+    }
+    let peer_ip = client_ip_for_rate_limit(peer_addr, &headers, public_url.is_some());
+    if shared.auth_limiter.is_blocked(peer_ip) {
+        return (StatusCode::TOO_MANY_REQUESTS, "Too many failed pairing attempts").into_response();
+    }
+    let ws = ws
+        .max_message_size(WS_MAX_MESSAGE_BYTES)
+        .max_frame_size(WS_MAX_FRAME_BYTES);
+
+    let Some((session_id, game)) = shared.game_hub.validate_token(query.t.trim()) else {
+        if shared.auth_limiter.record_failure(peer_ip) {
+            return (StatusCode::TOO_MANY_REQUESTS, "Too many failed pairing attempts").into_response();
+        }
+        return ws
+            .on_upgrade(|mut socket| async move {
+                let _ = socket
+                    .send(Message::Text(r#"{"type":"token_rejected"}"#.into()))
+                    .await;
+                let _ = socket.close().await;
+            })
+            .into_response();
+    };
+    shared.auth_limiter.record_success(peer_ip);
+
+    let pad_rx = shared.game_hub.subscribe();
+    let server_rx = shared.broadcast_tx.subscribe();
+    let Some((slot, conn_id)) = shared.game_hub.claim_slot(session_id, query.s) else {
+        return ws
+            .on_upgrade(|mut socket| async move {
+                let _ = socket
+                    .send(Message::Text(r#"{"type":"slot_taken"}"#.into()))
+                    .await;
+                let _ = socket.close().await;
+            })
+            .into_response();
+    };
+
+    let joined = serde_json::json!({
+        "type": "joined",
+        "slot": slot,
+        "game": game.name,
+        "controller": game.controller,
+    })
+    .to_string();
+
+    ws.on_upgrade(move |socket| async move {
+        let hub = shared.game_hub.clone();
+        let _guard = PadSlotGuard { hub: hub.clone(), session_id, slot, conn_id };
+        handle_pad_connection(socket, joined, hub, session_id, slot, conn_id, pad_rx, server_rx).await;
+    })
+    .into_response()
+}
+
+struct PadSlotGuard {
+    hub: GameHub,
+    session_id: u64,
+    slot: u8,
+    conn_id: u64,
+}
+
+impl Drop for PadSlotGuard {
+    fn drop(&mut self) {
+        self.hub.release_slot(self.session_id, self.slot, self.conn_id);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_pad_connection(
+    socket: WebSocket,
+    joined: String,
+    hub: GameHub,
+    session_id: u64,
+    slot: u8,
+    conn_id: u64,
+    mut pad_rx: broadcast::Receiver<PadOutbound>,
+    mut server_rx: broadcast::Receiver<ServerBroadcast>,
+) {
+    let (mut sink, mut stream) = socket.split();
+    if sink.send(Message::Text(joined.into())).await.is_err() {
+        return;
+    }
+    let mut button_limiter =
+        CommandRateLimiter::new(GAME_PAD_MAX_BUTTON_EVENTS_PER_SEC, std::time::Duration::from_secs(1));
+    let mut axis_limiter =
+        CommandRateLimiter::new(GAME_PAD_MAX_AXIS_EVENTS_PER_SEC, std::time::Duration::from_secs(1));
+
+    loop {
+        tokio::select! {
+            out = pad_rx.recv() => match out {
+                Ok(PadOutbound::Vibrate { session_id: sid, slot: target, ms }) if sid == session_id && target == slot => {
+                    let msg = format!(r#"{{"type":"vibrate","ms":{ms}}}"#);
+                    if sink.send(Message::Text(msg.into())).await.is_err() { break; }
+                }
+                Ok(PadOutbound::Ended { session_id: sid }) if sid == session_id => {
+                    let _ = sink.send(Message::Text(r#"{"type":"ended"}"#.into())).await;
+                    let _ = sink.close().await;
+                    break;
+                }
+                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => break,
+            },
+            srv = server_rx.recv() => {
+                if matches!(srv, Ok(ServerBroadcast::Shutdown) | Err(broadcast::error::RecvError::Closed)) {
+                    let _ = sink.close().await;
+                    break;
+                }
+            }
+            incoming = stream.next() => match incoming {
+                Some(Ok(Message::Text(text))) => {
+                    if text.len() > WS_MAX_MESSAGE_BYTES { break; }
+                    if let Ok(msg) = serde_json::from_str::<PadClientMessage>(text.as_str()) {
+                        let allowed = if msg.is_axis() { axis_limiter.allow() } else { button_limiter.allow() };
+                        if allowed {
+                            hub.dispatch_input(session_id, slot, conn_id, msg);
+                        }
+                    }
+                }
+                Some(Ok(Message::Ping(p))) => {
+                    if sink.send(Message::Pong(p)).await.is_err() { break; }
+                }
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                Some(Ok(_)) => {}
+            },
         }
     }
 }
@@ -1366,6 +1699,177 @@ mod tests {
         let err = connect_async(bad_ws_req).await.unwrap_err();
         assert!(err.to_string().contains("403"));
 
+        // 3. /_probe allows loopback Tailscale Funnel Host and blocks arbitrary Host
+        let mut probe_ok = TcpStream::connect(("127.0.0.1", info.port)).await.unwrap();
+        let probe_req = "GET /_probe HTTP/1.1\r\nHost: tv.tail1234.ts.net:8443\r\nConnection: close\r\n\r\n";
+        probe_ok.write_all(probe_req.as_bytes()).await.unwrap();
+        let mut probe_ok_buf = Vec::new();
+        probe_ok.read_to_end(&mut probe_ok_buf).await.unwrap();
+        let probe_ok_resp = String::from_utf8_lossy(&probe_ok_buf);
+        assert!(probe_ok_resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(probe_ok_resp.contains("dssi-remote:"));
+
+        let mut probe_bad = TcpStream::connect(("127.0.0.1", info.port)).await.unwrap();
+        let probe_bad_req =
+            "GET /_probe HTTP/1.1\r\nHost: evil.example.com\r\nConnection: close\r\n\r\n";
+        probe_bad.write_all(probe_bad_req.as_bytes()).await.unwrap();
+        let mut probe_bad_buf = Vec::new();
+        probe_bad.read_to_end(&mut probe_bad_buf).await.unwrap();
+        assert!(String::from_utf8_lossy(&probe_bad_buf).starts_with("HTTP/1.1 403"));
+
         server.shutdown();
+    }
+
+    #[tokio::test]
+    async fn game_hub_routes_gamepads_enforces_slots_and_protects_loopback_assets() {
+        use crate::game::protocol::{GameInputPayload, GamePlayersPayload, PadButton};
+        use crate::game::GameBridge;
+
+        struct TestGameBridge {
+            inputs: Mutex<Vec<GameInputPayload>>,
+            players: Mutex<Vec<GamePlayersPayload>>,
+        }
+        impl GameBridge for TestGameBridge {
+            fn on_players_changed(&self, p: GamePlayersPayload) {
+                self.players.lock().unwrap().push(p);
+            }
+            fn on_input(&self, p: GameInputPayload) {
+                self.inputs.lock().unwrap().push(p);
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("dssi-srv-games-{}", generate_session_token()));
+        let pong_dir = dir.join("pong");
+        std::fs::create_dir_all(&pong_dir).unwrap();
+        std::fs::write(pong_dir.join("index.html"), "<html>pong</html>").unwrap();
+        std::fs::write(
+            pong_dir.join("manifest.json"),
+            r#"{"id":"pong","name":"Neon Pong","minPlayers":1,"maxPlayers":2,"entry":"index.html"}"#,
+        )
+        .unwrap();
+
+        let game_bridge = Arc::new(TestGameBridge {
+            inputs: Mutex::new(Vec::new()),
+            players: Mutex::new(Vec::new()),
+        });
+        let hub = GameHub::new(Some(dir.canonicalize().unwrap()), game_bridge.clone());
+        let cfg = AppConfig {
+            remote_bind_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            remote_port: 0,
+            remote_tunnel: RemoteTunnelMode::Off,
+            ..AppConfig::default()
+        };
+
+        let server = RemoteServer::start(&cfg, Arc::new(MockBridge::new()), hub.clone()).unwrap();
+        let port = server.info().unwrap().port;
+
+        // Before session starts, game asset returns 404
+        let mut pre_stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        pre_stream
+            .write_all(
+                format!("GET /games/pong/index.html HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
+                    .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut pre_buf = Vec::new();
+        pre_stream.read_to_end(&mut pre_buf).await.unwrap();
+        assert!(String::from_utf8_lossy(&pre_buf).starts_with("HTTP/1.1 404"));
+
+        // Start session and verify QR/URL generation
+        let active = hub.start_session("pong").unwrap();
+        let sess_info = server.game_session_info().unwrap();
+        assert_eq!(sess_info.slots.len(), 2);
+        assert!(sess_info.slots[0].qr_svg.contains("<svg"));
+
+        // Active game asset + SDK succeed on loopback, but proxied requests return 403
+        let mut asset_ok = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        asset_ok
+            .write_all(
+                format!("GET /games/pong/index.html HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
+                    .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut asset_buf = Vec::new();
+        asset_ok.read_to_end(&mut asset_buf).await.unwrap();
+        let asset_resp = String::from_utf8_lossy(&asset_buf);
+        assert!(asset_resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(asset_resp.contains("<html>pong</html>"));
+
+        let mut proxied = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        proxied
+            .write_all(
+                format!(
+                    "GET /games/_sdk/dssi-game-sdk.js HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Forwarded-For: 1.2.3.4\r\nConnection: close\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut proxied_buf = Vec::new();
+        proxied.read_to_end(&mut proxied_buf).await.unwrap();
+        assert!(String::from_utf8_lossy(&proxied_buf).starts_with("HTTP/1.1 403"));
+
+        // Connect P1 and P2 gamepads; 3rd gamepad receives slot_taken
+        let ws1_url = format!("ws://127.0.0.1:{port}/game/ws?t={}&s=1", active.token);
+        let ws2_url = format!("ws://127.0.0.1:{port}/game/ws?t={}&s=2", active.token);
+        let ws3_url = format!("ws://127.0.0.1:{port}/game/ws?t={}&s=0", active.token);
+
+        let (mut ws1, _) = connect_async(&ws1_url).await.unwrap();
+        let joined1 = ws1.next().await.unwrap().unwrap().into_text().unwrap();
+        assert!(joined1.contains(r#""type":"joined""#) && joined1.contains(r#""slot":1"#));
+
+        let (mut ws2, _) = connect_async(&ws2_url).await.unwrap();
+        let joined2 = ws2.next().await.unwrap().unwrap().into_text().unwrap();
+        assert!(joined2.contains(r#""slot":2"#));
+
+        let (mut ws3, _) = connect_async(&ws3_url).await.unwrap();
+        let taken = ws3.next().await.unwrap().unwrap().into_text().unwrap();
+        assert!(taken.contains(r#""type":"slot_taken""#));
+
+        // Send button + out-of-range axis from P1, vibrate P1, and end session
+        ws1.send(ClientWsMessage::Text(
+            r#"{"type":"button","button":"a","pressed":true}"#.into(),
+        ))
+        .await
+        .unwrap();
+        ws1.send(ClientWsMessage::Text(
+            r#"{"type":"axis","x":9.5,"y":-4.0}"#.into(),
+        ))
+        .await
+        .unwrap();
+
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        {
+            let inputs = game_bridge.inputs.lock().unwrap();
+            assert_eq!(inputs.len(), 2);
+            assert_eq!(inputs[0].button, Some(PadButton::A));
+            assert_eq!(inputs[1].x, Some(1.0));
+            assert_eq!(inputs[1].y, Some(-1.0));
+        }
+
+        hub.vibrate(1, 9999).unwrap();
+        let vib = tokio::time::timeout(Duration::from_secs(2), ws1.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap();
+        assert_eq!(vib.as_str(), r#"{"type":"vibrate","ms":600}"#);
+
+        hub.end_session();
+        let ended = tokio::time::timeout(Duration::from_secs(2), ws2.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap();
+        assert_eq!(ended.as_str(), r#"{"type":"ended"}"#);
+
+        server.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -117,10 +117,37 @@ pub fn validate_host_header(
             if host.eq_ignore_ascii_case(&format!("{authority}:{default_port}")) {
                 return true;
             }
+        } else if let Some((authority_host, _)) = authority.rsplit_once(':') {
+            if host.eq_ignore_ascii_case(authority_host) {
+                return true;
+            }
         }
     }
 
     false
+}
+
+/// Returns `true` when `raw_host` is a strict Tailscale Funnel hostname (`<node>.ts.net[:port]`).
+pub(crate) fn is_tailscale_funnel_host_header(raw_host: &str) -> bool {
+    let trimmed = raw_host.trim();
+    if trimmed.is_empty() || trimmed.contains('/') || trimmed.contains('@') {
+        return false;
+    }
+    let (raw_name, port_opt) = match trimmed.rsplit_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (trimmed, None),
+    };
+    let valid_port = port_opt.is_none_or(|p| p.parse::<u16>().is_ok_and(|n| n > 0));
+    let host = raw_name.to_ascii_lowercase();
+    valid_port
+        && host.ends_with(".ts.net")
+        && host.len() > ".ts.net".len()
+        && !host.starts_with('.')
+        && !host.starts_with('-')
+        && !host.contains("..")
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
 }
 
 /// Validates the `Origin` header on WebSocket upgrades to mitigate Cross-Site WebSocket Hijacking (CSWSH).
@@ -287,6 +314,52 @@ mod tests {
             bind,
             8765,
             Some("https://abc-123.trycloudflare.com")
+        ));
+
+        // Explicit-port Tailscale Funnel URL accepts both `<host>:<port>` and stripped `<host>`,
+        // while still rejecting other `.ts.net` hosts or spoofing suffixes.
+        let mut ts_port_headers = HeaderMap::new();
+        ts_port_headers.insert(
+            header::HOST,
+            HeaderValue::from_static("tv.tail1234.ts.net:8443"),
+        );
+        let mut ts_plain_headers = HeaderMap::new();
+        ts_plain_headers.insert(header::HOST, HeaderValue::from_static("tv.tail1234.ts.net"));
+        let mut ts_evil_headers = HeaderMap::new();
+        ts_evil_headers.insert(header::HOST, HeaderValue::from_static("evil.ts.net"));
+        let mut ts_spoof_headers = HeaderMap::new();
+        ts_spoof_headers.insert(
+            header::HOST,
+            HeaderValue::from_static("tv.tail1234.ts.net.evil.com"),
+        );
+
+        assert!(validate_host_header(
+            &ts_port_headers,
+            "192.168.1.45",
+            bind,
+            8765,
+            Some("https://tv.tail1234.ts.net:8443")
+        ));
+        assert!(validate_host_header(
+            &ts_plain_headers,
+            "192.168.1.45",
+            bind,
+            8765,
+            Some("https://tv.tail1234.ts.net:8443")
+        ));
+        assert!(!validate_host_header(
+            &ts_evil_headers,
+            "192.168.1.45",
+            bind,
+            8765,
+            Some("https://tv.tail1234.ts.net:8443")
+        ));
+        assert!(!validate_host_header(
+            &ts_spoof_headers,
+            "192.168.1.45",
+            bind,
+            8765,
+            Some("https://tv.tail1234.ts.net:8443")
         ));
     }
 

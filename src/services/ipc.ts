@@ -6,6 +6,10 @@ import type {
   AppStateChangedPayload,
   AudioStatus,
   BluetoothStatus,
+  GameInputPayload,
+  GameManifest,
+  GamePlayersPayload,
+  GameSessionInfo,
   OsdHudPayload,
   OverlaySettingsChangedPayload,
   RemoteClientsChangedPayload,
@@ -24,6 +28,8 @@ export const OSD_HUD_EVENT = "osd-hud";
 export const OVERLAY_SETTINGS_CHANGED_EVENT = "overlay-settings-changed";
 export const SETTINGS_TOGGLE_EVENT = "settings-toggle";
 export const REMOTE_TEXT_INPUT_EVENT = "remote-text-input";
+export const GAME_INPUT_EVENT = "game-input";
+export const GAME_PLAYERS_EVENT = "game-players";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -238,4 +244,43 @@ export async function onRemoteTextInput(
   return listen<RemoteTextInputPayload>(REMOTE_TEXT_INPUT_EVENT, (event) => {
     handler(event.payload);
   });
+}
+
+// ---------------------------------------------------------------------------
+// DSSI Game Hub (FR-6)
+// ---------------------------------------------------------------------------
+
+export async function listGames(): Promise<GameManifest[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<GameManifest[]>("list_games");
+}
+
+export async function startGameSession(gameId: string): Promise<GameSessionInfo> {
+  return invoke<GameSessionInfo>("start_game_session", { gameId });
+}
+
+export async function getGameSession(): Promise<GameSessionInfo> {
+  return invoke<GameSessionInfo>("get_game_session");
+}
+
+export async function endGameSession(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>("end_game_session");
+}
+
+export async function gamePadVibrate(slot: number, ms: number): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>("game_pad_vibrate", { slot, ms: Math.max(1, Math.min(600, Math.round(ms))) });
+}
+
+export async function onGameInput(handler: (payload: GameInputPayload) => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<GameInputPayload>(GAME_INPUT_EVENT, (event) => handler(event.payload));
+}
+
+export async function onGamePlayers(
+  handler: (payload: GamePlayersPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<GamePlayersPayload>(GAME_PLAYERS_EVENT, (event) => handler(event.payload));
 }

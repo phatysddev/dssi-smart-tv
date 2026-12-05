@@ -135,6 +135,12 @@
     - ปุ่ม **`Home`:** เรียก `close_active_app()` เพื่อปิด Chrome (`SIGTERM`), พัก/ปิด DSSI Music (ถ้าเปิดอยู่) และสลับกลับมาหน้าหลักของทีวีทันที
   - **คำสั่งระดับระบบ (ทำงานได้ทุกเวลา):** ปุ่ม `Vol +`, `Vol -`, `Mute` ปรับเสียงระบบจริงทันทีพร้อมแสดง Passive OSD HUD, ปุ่ม `ตั้งค่า` สลับเปิด/ปิด Dual-Mode Settings และปุ่มลัด `YouTube` / `Netflix` / `Music` สั่งเปิดหรือสลับแอปได้จากทุกหน้า
 
+### 2.6 DSSI Game Hub & Phone-as-Gamepad SDK (`FR-6`)
+
+- **FR-6.1 Game Hub & Registry:** การ์ด **Games** บนหน้าหลักเปิดหน้ารายการเกมที่สแกนจาก `DSSI_GAMES_DIR` (หรือ `./games`) โดยตรวจสอบ `manifest.json` อย่างเข้มงวด (whitelist รหัสเกม `[a-z0-9-_]`, ป้องกัน path traversal และ symlink escape)
+- **FR-6.2 Phone-as-Gamepad via QR Code (1–2 Players):** เมื่อเริ่มเกม เซิร์ฟเวอร์จะสุ่ม Session Token เฉพาะห้องเกม (`CSPRNG`) สร้าง QR Code แยกสล็อต `P1` / `P2` ให้สมาร์ทโฟนสแกนเข้าหน้าจอย `/game` (รองรับทั้ง D-Pad และ Analog Joystick, ปุ่ม `A/B/X/Y`, `START` และการสั่นตอบสนอง `vibrate`) และเพิกถอน Token ทันทีเมื่อออกจากเกม
+- **FR-6.3 Sandboxed Game Host & SDK (`docs/GAME_SDK.md`):** ตัวเกมรันใน `<iframe sandbox="allow-scripts">` เสิร์ฟเฉพาะบน Loopback (`127.0.0.1`) แยกขาดจาก Tauri IPC และรับส่งอินพุตกับโฮสต์ผ่าน `postMessage` ของ `DSSI` Game SDK v1 พร้อมเกมตัวอย่าง **Neon Pong** และ **Cyber Snake**
+
 ---
 
 ## 3. Non-Functional Requirements (คุณภาพและ UX)
@@ -176,6 +182,11 @@
 | `close_overlay_settings` | — | `Result<(), String>` | ปิด Slide-Over Quick Settings Overlay และคืน Focus กลับ Chrome |
 | `get_remote_info` | — | `Result<RemoteServerInfo, String>` | คืนค่า `{ url, qrSvg, ip, port, token, connectedCount }` สำหรับแสดงในหน้าต่างสแกน QR Code |
 | `regenerate_remote_token` | — | `Result<RemoteServerInfo, String>` | สุ่ม Token ใหม่ ตัดการเชื่อมต่อ WebSocket ของรีโมทเดิมทั้งหมด และคืนค่า QR Code ใหม่ |
+| `list_games` | — | `Result<Vec<GameManifest>, String>` | สแกนและคืนค่ารายการเกมที่ผ่านการตรวจสอบ `manifest.json` |
+| `start_game_session` | `{ gameId: String }` | `Result<GameSessionInfo, String>` | เริ่มห้องเกมใหม่ สุ่ม Token เฉพาะห้อง และคืนค่า URL เกม (loopback) พร้อม QR Code สำหรับจอย `P1`/`P2` |
+| `get_game_session` | — | `Result<GameSessionInfo, String>` | อ่านข้อมูลห้องเกมและสถานะสล็อตผู้เล่นปัจจุบัน |
+| `end_game_session` | — | `Result<(), String>` | ปิดห้องเกม เพิกถอน Token และส่งสัญญาณ `ended` ให้จอยมือถือทุกเครื่อง |
+| `game_pad_vibrate` | `{ slot: u8, ms: u16 }` | `Result<(), String>` | สั่งสั่นจอยมือถือของผู้เล่น `slot` (จำกัด `1..600 ms`) |
 | `quit_launcher` | — | `Result<(), String>` | ปิด Remote Server + เคลียร์โปรเซสลูกทั้งหมด (`Chrome` + `dssi-music` ที่ spawn ไว้ + `systemd-inhibit`) แล้วสั่งปิดแอป Tauri |
 
 ### 4.2 Backend → Frontend Tauri Events (`emit` / `listen`)
@@ -191,6 +202,8 @@
 | `overlay-settings-changed` | `{ open: boolean }` | เปิดหรือปิด Slide-Over Quick Settings บนหน้าต่าง `overlay` |
 | `settings-toggle` | `null` | สลับเปิด/ปิดหน้า Full-Screen Settings บนหน้าต่าง `main` |
 | `remote-text-input` | `{ text: string }` | ส่งข้อความ/รหัสผ่าน Wi-Fi จากมือถือเข้าสู่ช่องกรอกรหัสผ่านที่เปิดอยู่ |
+| `game-input` | `{ slot: u8, kind: "button" \| "axis", button?, pressed?, x?, y? }` | ส่งอินพุตจากจอยมือถือเข้าสู่ Game Host บนหน้าต่าง `main` |
+| `game-players` | `{ gameId: string \| null, players: { slot: u8, connected: bool }[] }` | แจ้งสถานะผู้เล่น `P1`/`P2` เชื่อมต่อหรือหลุดออกจากห้องเกม |
 
 ### 4.3 Mobile Remote HTTP & WebSocket Protocol (`LAN Browser ↔ Rust`)
 

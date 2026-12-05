@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#09090b" />
+  <title>DSSI Gamepad</title>
+  <style>
+    :root {
+      --bg: #09090b;
+      --surface-1: #131317;
+      --surface-2: #1b1b20;
+      --press: #2c2c34;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.2);
+      --text-1: #f4f4f6;
+      --text-2: rgba(244, 244, 246, 0.55);
+      --text-3: rgba(244, 244, 246, 0.3);
+      --live: #32d74b;
+      --err: #ff453a;
+      --p1: #4f9dff;
+      --p2: #ff5f6d;
+      --accent: var(--p1);
+    }
+    *, *::before, *::after {
+      box-sizing: border-box; margin: 0; padding: 0;
+      user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+      -webkit-tap-highlight-color: transparent; touch-action: none;
+    }
+    html, body {
+      width: 100%; height: 100%; height: 100dvh; overflow: hidden;
+      background: var(--bg); color: var(--text-1);
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Noto Sans Thai", system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased; overscroll-behavior: none;
+    }
+    body[data-slot="2"] { --accent: var(--p2); }
+
+    .pad {
+      position: relative; width: 100%; height: 100%;
+      display: grid; grid-template-rows: auto 1fr;
+      padding: max(10px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+    }
+    .topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 44px; }
+    .badge {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-width: 52px; height: 32px; padding: 0 12px; border-radius: 10px;
+      background: var(--accent); color: #0a0a0c; font-weight: 800; font-size: 15px; letter-spacing: 0.02em;
+    }
+    .title { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .status { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text-2); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); }
+    .dot.live { background: var(--live); }
+    .dot.err { background: var(--err); }
+    .start {
+      height: 32px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--border-strong);
+      background: var(--surface-1); color: var(--text-1); font: inherit; font-size: 12px; font-weight: 700; letter-spacing: 0.08em;
+    }
+    .start.on, .btn.on, .dpad .dir.on { background: var(--press); border-color: var(--accent); }
+
+    .controls { display: flex; align-items: center; justify-content: space-between; gap: 24px; min-height: 0; }
+
+    /* D-Pad */
+    .dpad { position: relative; width: min(46vh, 42vw, 240px); aspect-ratio: 1; }
+    .dpad .dir {
+      position: absolute; width: 36%; height: 36%; border-radius: 14px;
+      background: var(--surface-2); border: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: center;
+    }
+    .dpad .dir svg { width: 42%; height: 42%; stroke: var(--text-2); stroke-width: 1.8; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+    .dpad .dir.on svg { stroke: var(--accent); }
+    .dir[data-b="up"] { left: 32%; top: 0; }
+    .dir[data-b="down"] { left: 32%; bottom: 0; }
+    .dir[data-b="left"] { left: 0; top: 32%; }
+    .dir[data-b="right"] { right: 0; top: 32%; }
+    .dpad .hub { position: absolute; left: 32%; top: 32%; width: 36%; height: 36%; background: var(--surface-1); border-radius: 10px; }
+
+    /* Joystick */
+    .stick { position: relative; width: min(46vh, 42vw, 240px); aspect-ratio: 1; border-radius: 50%; background: var(--surface-1); border: 1px solid var(--border); }
+    .knob {
+      position: absolute; left: 50%; top: 50%; width: 42%; height: 42%; margin: -21% 0 0 -21%;
+      border-radius: 50%; background: var(--surface-2); border: 1px solid var(--border-strong);
+      transition: transform 80ms ease-out;
+    }
+    .stick.on .knob { border-color: var(--accent); transition: none; }
+
+    /* Face buttons */
+    .face { position: relative; width: min(46vh, 42vw, 240px); aspect-ratio: 1; }
+    .btn {
+      position: absolute; width: 40%; height: 40%; border-radius: 50%;
+      background: var(--surface-2); border: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: center;
+      color: var(--text-1); font-weight: 800; font-size: clamp(18px, 6vh, 28px);
+    }
+    .btn.on { color: var(--accent); transform: scale(0.95); }
+    .face[data-count="1"] .btn[data-b="a"] { left: 30%; top: 30%; }
+    .face[data-count="2"] .btn[data-b="a"] { right: 0; bottom: 8%; }
+    .face[data-count="2"] .btn[data-b="b"] { left: 0; top: 8%; }
+    .face[data-count="3"] .btn[data-b="a"] { right: 0; top: 30%; }
+    .face[data-count="3"] .btn[data-b="b"] { left: 30%; bottom: 0; }
+    .face[data-count="3"] .btn[data-b="x"] { left: 30%; top: 0; }
+    .face[data-count="4"] .btn[data-b="a"] { left: 30%; bottom: 0; }
+    .face[data-count="4"] .btn[data-b="b"] { right: 0; top: 30%; }
+    .face[data-count="4"] .btn[data-b="x"] { left: 0; top: 30%; }
+    .face[data-count="4"] .btn[data-b="y"] { left: 30%; top: 0; }
+
+    /* Overlay states */
+    .screen {
+      position: fixed; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center;
+      gap: 14px; padding: 24px; text-align: center; background: var(--bg); z-index: 10;
+    }
+    .screen.show { display: flex; }
+    .screen h1 { font-size: 20px; font-weight: 700; }
+    .screen p { font-size: 14px; color: var(--text-2); max-width: 320px; line-height: 1.5; }
+    .screen svg { width: 44px; height: 44px; stroke: var(--text-2); stroke-width: 1.8; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+    .rotate { display: none; }
+    @media (orientation: portrait) {
+      .rotate.need { display: flex; }
+    }
+  </style>
+</head>
+<body data-slot="1">
+  <div class="pad">
+    <header class="topbar">
+      <span class="badge" id="badge">P1</span>
+      <span class="title" id="title">DSSI Game</span>
+      <span class="status"><span class="dot" id="dot"></span><span id="statusText">กำลังเชื่อมต่อ</span></span>
+      <button class="start" data-b="start" id="startBtn">START</button>
+    </header>
+    <main class="controls">
+      <div id="left"></div>
+      <div class="face" id="face"></div>
+    </main>
+  </div>
+
+  <div class="screen rotate need" id="rotate">
+    <svg viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="10" rx="2"/><path d="M7 3.5a8 8 0 0 1 10 0M17 3.5V6h-2.5"/></svg>
+    <h1>หมุนโทรศัพท์เป็นแนวนอน</h1>
+    <p>จอยเล่นเกมใช้งานได้ดีที่สุดในแนวนอน</p>
+  </div>
+  <div class="screen" id="message">
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5M12 16v.5"/></svg>
+    <h1 id="msgTitle"></h1>
+    <p id="msgBody"></p>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+      var params = new URLSearchParams(location.search);
+      var token = params.get("t") || "";
+      var wantSlot = parseInt(params.get("s") || "0", 10) || 0;
+      var ws = null;
+      var slot = 0;
+      var closedForGood = false;
+      var retry = 0;
+      var ICON = {
+        up: '<path d="M6 15l6-6 6 6"/>', down: '<path d="M6 9l6 6 6-6"/>',
+        left: '<path d="M15 6l-6 6 6 6"/>', right: '<path d="M9 6l6 6-6 6"/>'
+      };
+
+      function $(id) { return document.getElementById(id); }
+      function setStatus(text, cls) {
+        $("statusText").textContent = text;
+        $("dot").className = "dot" + (cls ? " " + cls : "");
+      }
+      function showMessage(title, body) {
+        $("msgTitle").textContent = title;
+        $("msgBody").textContent = body;
+        $("message").classList.add("show");
+      }
+      function send(obj) {
+        if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
+      }
+      function buzz(ms) { if (navigator.vibrate) navigator.vibrate(ms); }
+
+      // ---- Button binding (multi-touch safe) ----
+      var pressedBy = {}; // touch/pointer id -> button
+      var state = {};
+      function setBtn(name, on) {
+        if (!!state[name] === on) return;
+        state[name] = on;
+        document.querySelectorAll('[data-b="' + name + '"]').forEach(function (el) { el.classList.toggle("on", on); });
+        if (on) buzz(12);
+        send({ type: "button", button: name, pressed: on });
+      }
+      function bindButton(el) {
+        var name = el.getAttribute("data-b");
+        el.addEventListener("pointerdown", function (e) {
+          e.preventDefault();
+          el.setPointerCapture(e.pointerId);
+          pressedBy[e.pointerId] = name;
+          setBtn(name, true);
+        });
+        var up = function (e) {
+          if (pressedBy[e.pointerId] === name) {
+            delete pressedBy[e.pointerId];
+            setBtn(name, false);
+          }
+        };
+        el.addEventListener("pointerup", up);
+        el.addEventListener("pointercancel", up);
+        el.addEventListener("lostpointercapture", up);
+      }
+
+      function buildDpad() {
+        var wrap = document.createElement("div");
+        wrap.className = "dpad";
+        wrap.innerHTML = '<div class="hub"></div>' + ["up", "down", "left", "right"].map(function (d) {
+          return '<div class="dir" data-b="' + d + '"><svg viewBox="0 0 24 24">' + ICON[d] + "</svg></div>";
+        }).join("");
+        // Slide between directions: track a single pointer over the whole pad.
+        var active = null;
+        function dirAt(e) {
+          var r = wrap.getBoundingClientRect();
+          var x = (e.clientX - r.left) / r.width - 0.5;
+          var y = (e.clientY - r.top) / r.height - 0.5;
+          if (Math.hypot(x, y) < 0.12) return null;
+          return Math.abs(x) > Math.abs(y) ? (x > 0 ? "right" : "left") : (y > 0 ? "down" : "up");
+        }
+        function update(next) {
+          if (next === active) return;
+          if (active) setBtn(active, false);
+          active = next;
+          if (active) setBtn(active, true);
+        }
+        wrap.addEventListener("pointerdown", function (e) { e.preventDefault(); wrap.setPointerCapture(e.pointerId); update(dirAt(e)); });
+        wrap.addEventListener("pointermove", function (e) { if (wrap.hasPointerCapture(e.pointerId)) update(dirAt(e)); });
+        ["pointerup", "pointercancel", "lostpointercapture"].forEach(function (t) { wrap.addEventListener(t, function () { update(null); }); });
+        return wrap;
+      }
+
+      function buildStick() {
+        var wrap = document.createElement("div");
+        wrap.className = "stick";
+        wrap.innerHTML = '<div class="knob"></div>';
+        var knob = wrap.firstChild;
+        var last = 0, lx = 0, ly = 0;
+        function sendAxis(x, y, force) {
+          var now = Date.now();
+          if (!force && now - last < 33 && Math.abs(x - lx) < 0.25 && Math.abs(y - ly) < 0.25) return;
+          last = now; lx = x; ly = y;
+          send({ type: "axis", x: Math.round(x * 100) / 100, y: Math.round(y * 100) / 100 });
+        }
+        function move(e) {
+          var r = wrap.getBoundingClientRect();
+          var x = ((e.clientX - r.left) / r.width - 0.5) * 2;
+          var y = ((e.clientY - r.top) / r.height - 0.5) * 2;
+          var m = Math.hypot(x, y);
+          if (m > 1) { x /= m; y /= m; }
+          knob.style.transform = "translate(" + x * 60 + "%," + y * 60 + "%)";
+          sendAxis(x, y, false);
+        }
+        wrap.addEventListener("pointerdown", function (e) { e.preventDefault(); wrap.setPointerCapture(e.pointerId); wrap.classList.add("on"); move(e); });
+        wrap.addEventListener("pointermove", function (e) { if (wrap.hasPointerCapture(e.pointerId)) move(e); });
+        ["pointerup", "pointercancel", "lostpointercapture"].forEach(function (t) {
+          wrap.addEventListener(t, function () { wrap.classList.remove("on"); knob.style.transform = ""; sendAxis(0, 0, true); });
+        });
+        return wrap;
+      }
+
+      function buildLayout(controller) {
+        var c = controller || {};
+        var left = $("left");
+        left.innerHTML = "";
+        left.appendChild(c.stick === "joystick" ? buildStick() : buildDpad());
+        var face = $("face");
+        var buttons = (c.buttons && c.buttons.length ? c.buttons : ["a", "b"]).filter(function (b) {
+          return ["a", "b", "x", "y"].indexOf(b) >= 0;
+        }).slice(0, 4);
+        face.setAttribute("data-count", String(buttons.length || 1));
+        face.innerHTML = buttons.map(function (b) {
+          return '<div class="btn" data-b="' + b + '">' + b.toUpperCase() + "</div>";
+        }).join("");
+        face.querySelectorAll(".btn").forEach(bindButton);
+      }
+
+      bindButton($("startBtn"));
+
+      function connect() {
+        if (!token) {
+          showMessage("ลิงก์ไม่ถูกต้อง", "กรุณาสแกน QR Code บนหน้าจอทีวีอีกครั้ง");
+          return;
+        }
+        var proto = location.protocol === "https:" ? "wss://" : "ws://";
+        var url = proto + location.host + "/game/ws?t=" + encodeURIComponent(token) + "&s=" + (slot || wantSlot);
+        setStatus("กำลังเชื่อมต่อ", "");
+        ws = new WebSocket(url);
+        ws.onmessage = function (ev) {
+          var msg;
+          try { msg = JSON.parse(ev.data); } catch (e) { return; }
+          if (msg.type === "joined") {
+            retry = 0;
+            slot = msg.slot;
+            document.body.setAttribute("data-slot", String(slot));
+            $("badge").textContent = "P" + slot;
+            $("title").textContent = String(msg.game || "DSSI Game");
+            buildLayout(msg.controller);
+            $("message").classList.remove("show");
+            setStatus("เชื่อมต่อแล้ว", "live");
+            buzz([30, 40, 30]);
+          } else if (msg.type === "vibrate") {
+            buzz(Math.min(600, msg.ms | 0));
+          } else if (msg.type === "ended") {
+            closedForGood = true;
+            setStatus("จบเกม", "err");
+            showMessage("เกมจบแล้ว", "ขอบคุณที่เล่น สแกน QR Code ใหม่บนทีวีเพื่อเล่นเกมถัดไป");
+          } else if (msg.type === "token_rejected") {
+            closedForGood = true;
+            showMessage("QR Code หมดอายุ", "เกมนี้ปิดไปแล้ว กรุณาสแกน QR Code ใหม่บนหน้าจอทีวี");
+          } else if (msg.type === "slot_taken") {
+            closedForGood = true;
+            showMessage("ที่นั่งนี้ถูกใช้แล้ว", "ผู้เล่นตำแหน่งนี้เชื่อมต่ออยู่แล้ว ลองสแกน QR Code ของผู้เล่นอีกคน");
+          }
+        };
+        ws.onclose = function () {
+          Object.keys(state).forEach(function (k) { state[k] = false; });
+          if (closedForGood) return;
+          setStatus("หลุดการเชื่อมต่อ", "err");
+          retry = Math.min(retry + 1, 6);
+          setTimeout(connect, 400 * retry);
+        };
+      }
+
+      document.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+      document.addEventListener("visibilitychange", function () {
+        if (document.hidden) Object.keys(state).forEach(function (k) { if (state[k]) setBtn(k, false); });
+      });
+      buildLayout(null);
+      connect();
+    })();
+  </script>
+</body>
+</html>

@@ -114,6 +114,29 @@ pub const ENV_MUSIC_URL: &str = "DSSI_MUSIC_URL";
 pub const ENV_MUSIC_DIR: &str = "DSSI_MUSIC_DIR";
 pub const ENV_MUSIC_PORT: &str = "DSSI_MUSIC_PORT";
 pub const ENV_MUSIC_AUTO_START: &str = "DSSI_MUSIC_AUTO_START";
+pub const ENV_GAMES_DIR: &str = "DSSI_GAMES_DIR";
+
+// DSSI Game Hub (phone-as-gamepad) limits
+/// Maximum simultaneous players per game session (P1..Pn).
+pub const MAX_GAME_PLAYERS: u8 = 2;
+/// Default folder names probed (relative to CWD) when `DSSI_GAMES_DIR` is unset.
+pub const DEFAULT_GAMES_DIR_CANDIDATES: [&str; 2] = ["games", "../games"];
+/// Maximum number of game manifests scanned from the games directory.
+pub const MAX_GAMES_SCANNED: usize = 64;
+/// Maximum size of a single `manifest.json` file.
+pub const MAX_GAME_MANIFEST_BYTES: u64 = 16 * 1024;
+/// Maximum size of a single game asset served to the Game Host iframe.
+pub const MAX_GAME_ASSET_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum length of a game id (`[a-z0-9-_]`).
+pub const MAX_GAME_ID_LEN: usize = 32;
+/// Maximum length of game display strings (name/description).
+pub const MAX_GAME_TEXT_LEN: usize = 160;
+/// Gamepad button events (press + release) allowed per second per pad.
+pub const GAME_PAD_MAX_BUTTON_EVENTS_PER_SEC: usize = 60;
+/// Gamepad analog axis events allowed per second per pad.
+pub const GAME_PAD_MAX_AXIS_EVENTS_PER_SEC: usize = 90;
+/// Maximum vibration duration requested by a game (ms).
+pub const GAME_PAD_MAX_VIBRATE_MS: u16 = 600;
 
 /// Validated runtime configuration loaded from `DSSI_*` environment variables.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,6 +157,7 @@ pub struct AppConfig {
     pub music_dir: Option<PathBuf>,
     pub music_port: u16,
     pub music_auto_start: bool,
+    pub games_dir: Option<PathBuf>,
 }
 
 impl Default for AppConfig {
@@ -155,6 +179,7 @@ impl Default for AppConfig {
             music_dir: None,
             music_port: DEFAULT_MUSIC_PORT,
             music_auto_start: DEFAULT_MUSIC_AUTO_START,
+            games_dir: None,
         }
     }
 }
@@ -332,6 +357,15 @@ impl AppConfig {
                     "[config] Warning: invalid {ENV_MUSIC_AUTO_START}='{raw}'; using default ({})",
                     cfg.music_auto_start
                 ),
+            }
+        }
+
+        if let Some(raw) = non_empty(&lookup, ENV_GAMES_DIR) {
+            let path = PathBuf::from(&raw);
+            if path.is_dir() {
+                cfg.games_dir = Some(path);
+            } else {
+                eprintln!("[config] Warning: {ENV_GAMES_DIR} is not a directory; using default games folder");
             }
         }
 

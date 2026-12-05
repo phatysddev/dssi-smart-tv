@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Neon Pong — DSSI Game</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: #07080d; color: #f4f4f6;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Noto Sans Thai", system-ui, sans-serif;
+    }
+    canvas { width: 100vw; height: 100vh; display: block; }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <script src="/games/_sdk/dssi-game-sdk.js"></script>
+  <script>
+    (function () {
+      "use strict";
+      var canvas = document.getElementById("c");
+      var ctx = canvas.getContext("2d");
+      var W = 1280, H = 720;
+
+      function resize() {
+        var dpr = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = Math.round(window.innerWidth * dpr);
+        canvas.height = Math.round(window.innerHeight * dpr);
+        ctx.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0);
+      }
+      window.addEventListener("resize", resize);
+      resize();
+
+      // Tiny WebAudio synth (zero external audio files needed)
+      var audioCtx = null;
+      function beep(freq, dur, type, gain) {
+        try {
+          if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+          if (audioCtx.state === "suspended") audioCtx.resume();
+          var osc = audioCtx.createOscillator();
+          var g = audioCtx.createGain();
+          osc.type = type || "sine";
+          osc.frequency.value = freq;
+          g.gain.setValueAtTime(gain || 0.08, audioCtx.currentTime);
+          g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur);
+          osc.connect(g);
+          g.connect(audioCtx.destination);
+          osc.start();
+          osc.stop(audioCtx.currentTime + dur);
+        } catch (e) {}
+      }
+
+      var WIN_SCORE = 7;
+      var PADDLE_W = 18, PADDLE_H = 116, PADDLE_MARGIN = 54;
+      var BASE_SPEED = 560, DASH_SPEED = 920;
+
+      var state = {
+        paused: false,
+        winner: 0,
+        serveDir: 1,
+        serveWait: 0.9,
+        p1: { y: H / 2, vy: 0, score: 0, flash: 0 },
+        p2: { y: H / 2, vy: 0, score: 0, flash: 0 },
+        ball: { x: W / 2, y: H / 2, vx: 0, vy: 0, r: 11, speed: 620, trail: [] },
+        sparks: []
+      };
+
+      function isP2Human() {
+        var ps = DSSI.players();
+        for (var i = 0; i < ps.length; i++) {
+          if (ps[i].slot === 2 && ps[i].connected) return true;
+        }
+        return false;
+      }
+
+      function resetBall(dir) {
+        state.ball.x = W / 2;
+        state.ball.y = H / 2;
+        state.ball.vx = 0;
+        state.ball.vy = 0;
+        state.ball.speed = 620;
+        state.ball.trail = [];
+        state.serveDir = dir;
+        state.serveWait = 0.85;
+      }
+
+      function resetMatch() {
+        state.winner = 0;
+        state.p1.score = 0;
+        state.p2.score = 0;
+        state.p1.y = H / 2;
+        state.p2.y = H / 2;
+        resetBall(Math.random() < 0.5 ? -1 : 1);
+      }
+
+      function launchBall() {
+        var angle = (Math.random() * 0.7 - 0.35);
+        state.ball.vx = Math.cos(angle) * state.ball.speed * state.serveDir;
+        state.ball.vy = Math.sin(angle) * state.ball.speed;
+      }
+
+      function spawnSparks(x, y, color, count) {
+        for (var i = 0; i < count; i++) {
+          var a = Math.random() * Math.PI * 2;
+          var s = 90 + Math.random() * 280;
+          state.sparks.push({ x: x, y: y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 0.38, color: color });
+        }
+      }
+
+      DSSI.on("press", function (e) {
+        beep(0, 0.001, "sine", 0.0001); // unlock audio on first button press
+        if (e.button === "start") {
+          if (state.winner) {
+            resetMatch();
+          } else {
+            state.paused = !state.paused;
+            DSSI.showJoin(state.paused);
+          }
+          return;
+        }
+        if (state.winner && (e.button === "a" || e.button === "b")) {
+          resetMatch();
+          return;
+        }
+        if (state.paused && e.button === "b") {
+          state.paused = false;
+          DSSI.showJoin(false);
+          DSSI.exit();
+        }
+      });
+
+      DSSI.on("playerJoin", function (p) {
+        if (p.slot === 2 && !state.winner) {
+          // Fresh score when P2 jumps in mid-session
+          resetMatch();
+          beep(660, 0.14, "triangle", 0.1);
+        }
+      });
+
+      function movePaddle(p, slot, dt, aiMode) {
+        var spd = DSSI.isDown(slot, "a") ? DASH_SPEED : BASE_SPEED;
+        var dir = 0;
+        if (aiMode) {
+          var target = state.ball.vx > 0 ? state.ball.y : H / 2;
+          var diff = target - p.y;
+          if (Math.abs(diff) > 14) dir = diff > 0 ? 1 : -1;
+          spd = 470;
+        } else {
+          if (DSSI.isDown(slot, "up")) dir -= 1;
+          if (DSSI.isDown(slot, "down")) dir += 1;
+          var ay = DSSI.axis(slot).y;
+          if (Math.abs(ay) > 0.18) dir = ay;
+        }
+        p.vy = dir * spd;
+        p.y = Math.max(PADDLE_H / 2 + 24, Math.min(H - PADDLE_H / 2 - 24, p.y + p.vy * dt));
+        p.flash = Math.max(0, p.flash - dt * 3);
+      }
+
+      function update(dt) {
+        if (state.paused || state.winner) return;
+
+        var twoP = isP2Human();
+        movePaddle(state.p1, 1, dt, false);
+        movePaddle(state.p2, 2, dt, !twoP);
+
+        if (state.serveWait > 0) {
+          state.serveWait -= dt;
+          if (state.serveWait <= 0) launchBall();
+        } else {
+          var b = state.ball;
+          b.trail.push({ x: b.x, y: b.y });
+          if (b.trail.length > 12) b.trail.shift();
+
+          b.x += b.vx * dt;
+          b.y += b.vy * dt;
+
+          if (b.y - b.r < 20) { b.y = 20 + b.r; b.vy = Math.abs(b.vy); beep(320, 0.06, "sine", 0.06); }
+          if (b.y + b.r > H - 20) { b.y = H - 20 - b.r; b.vy = -Math.abs(b.vy); beep(320, 0.06, "sine", 0.06); }
+
+          // Left paddle (P1)
+          var lx = PADDLE_MARGIN + PADDLE_W / 2;
+          if (b.vx < 0 && b.x - b.r <= lx && b.x - b.r >= lx - 24 && Math.abs(b.y - state.p1.y) <= PADDLE_H / 2 + b.r) {
+            var rel1 = (b.y - state.p1.y) / (PADDLE_H / 2);
+            var ang1 = rel1 * 1.05;
+            b.speed = Math.min(1180, b.speed * 1.055 + (DSSI.isDown(1, "a") ? 45 : 0));
+            b.vx = Math.cos(ang1) * b.speed;
+            b.vy = Math.sin(ang1) * b.speed;
+            b.x = lx + b.r;
+            state.p1.flash = 1;
+            DSSI.vibrate(1, 35);
+            spawnSparks(b.x, b.y, "#4f9dff", 12);
+            beep(520, 0.07, "triangle", 0.09);
+          }
+
+          // Right paddle (P2 / AI)
+          var rx = W - PADDLE_MARGIN - PADDLE_W / 2;
+          if (b.vx > 0 && b.x + b.r >= rx && b.x + b.r <= rx + 24 && Math.abs(b.y - state.p2.y) <= PADDLE_H / 2 + b.r) {
+            var rel2 = (b.y - state.p2.y) / (PADDLE_H / 2);
+            var ang2 = rel2 * 1.05;
+            b.speed = Math.min(1180, b.speed * 1.055 + (twoP && DSSI.isDown(2, "a") ? 45 : 0));
+            b.vx = -Math.cos(ang2) * b.speed;
+            b.vy = Math.sin(ang2) * b.speed;
+            b.x = rx - b.r;
+            state.p2.flash = 1;
+            if (twoP) DSSI.vibrate(2, 35);
+            spawnSparks(b.x, b.y, "#ff5f6d", 12);
+            beep(580, 0.07, "triangle", 0.09);
+          }
+
+          // Score
+          if (b.x < -30) {
+            state.p2.score++;
+            DSSI.vibrate(1, 140);
+            if (twoP) DSSI.vibrate(2, 70);
+            spawnSparks(40, b.y, "#ff5f6d", 26);
+            beep(210, 0.22, "sawtooth", 0.09);
+            if (state.p2.score >= WIN_SCORE) state.winner = 2;
+            else resetBall(-1);
+          } else if (b.x > W + 30) {
+            state.p1.score++;
+            DSSI.vibrate(1, 70);
+            if (twoP) DSSI.vibrate(2, 140);
+            spawnSparks(W - 40, b.y, "#4f9dff", 26);
+            beep(700, 0.18, "triangle", 0.1);
+            if (state.p1.score >= WIN_SCORE) state.winner = 1;
+            else resetBall(1);
+          }
+        }
+
+        for (var i = state.sparks.length - 1; i >= 0; i--) {
+          var sp = state.sparks[i];
+          sp.x += sp.vx * dt;
+          sp.y += sp.vy * dt;
+          sp.life -= dt;
+          if (sp.life <= 0) state.sparks.splice(i, 1);
+        }
+      }
+
+      function roundRect(x, y, w, h, r) {
+        ctx.beginPath();
+        ctx.roundRect(x, y, w, h, r);
+        ctx.fill();
+      }
+
+      function draw() {
+        ctx.fillStyle = "#07080d";
+        ctx.fillRect(0, 0, W, H);
+
+        // Arena border & center line
+        ctx.strokeStyle = "rgba(255,255,255,0.08)";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(18, 18, W - 36, H - 36);
+        ctx.setLineDash([12, 14]);
+        ctx.beginPath();
+        ctx.moveTo(W / 2, 26);
+        ctx.lineTo(W / 2, H - 26);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Scores & player labels
+        var twoP = isP2Human();
+        ctx.textAlign = "center";
+        ctx.font = "800 84px Inter, system-ui, sans-serif";
+        ctx.fillStyle = "rgba(79,157,255,0.28)";
+        ctx.fillText(String(state.p1.score), W * 0.36, 112);
+        ctx.fillStyle = "rgba(255,95,109,0.28)";
+        ctx.fillText(String(state.p2.score), W * 0.64, 112);
+
+        ctx.font = "600 15px Inter, system-ui, sans-serif";
+        ctx.fillStyle = "rgba(244,244,246,0.48)";
+        ctx.fillText("P1  (กด A ค้างเพื่อสปีด)", W * 0.25, 48);
+        ctx.fillText(twoP ? "P2  (กด A ค้างเพื่อสปีด)" : "AI  (สแกน QR มุมขวาล่างเพื่อท้าดวล P2)", W * 0.75, 48);
+
+        // Paddles
+        ctx.shadowBlur = 22 + state.p1.flash * 18;
+        ctx.shadowColor = "#4f9dff";
+        ctx.fillStyle = "#4f9dff";
+        roundRect(PADDLE_MARGIN - PADDLE_W / 2, state.p1.y - PADDLE_H / 2, PADDLE_W, PADDLE_H, 9);
+
+        ctx.shadowBlur = 22 + state.p2.flash * 18;
+        ctx.shadowColor = "#ff5f6d";
+        ctx.fillStyle = "#ff5f6d";
+        roundRect(W - PADDLE_MARGIN - PADDLE_W / 2, state.p2.y - PADDLE_H / 2, PADDLE_W, PADDLE_H, 9);
+        ctx.shadowBlur = 0;
+
+        // Ball trail + ball
+        var b = state.ball;
+        for (var i = 0; i < b.trail.length; i++) {
+          var t = b.trail[i];
+          var a = ((i + 1) / b.trail.length) * 0.32;
+          ctx.fillStyle = "rgba(255,255,255," + a.toFixed(3) + ")";
+          ctx.beginPath();
+          ctx.arc(t.x, t.y, b.r * ((i + 1) / b.trail.length), 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.shadowBlur = 18;
+        ctx.shadowColor = "#ffffff";
+        ctx.fillStyle = "#ffffff";
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+
+        // Sparks
+        for (var j = 0; j < state.sparks.length; j++) {
+          var sp = state.sparks[j];
+          ctx.globalAlpha = Math.max(0, sp.life / 0.38);
+          ctx.fillStyle = sp.color;
+          ctx.fillRect(sp.x - 3, sp.y - 3, 6, 6);
+        }
+        ctx.globalAlpha = 1;
+
+        // Winner / Pause modal
+        if (state.winner || state.paused) {
+          ctx.fillStyle = "rgba(7, 8, 13, 0.76)";
+          ctx.fillRect(0, 0, W, H);
+          ctx.fillStyle = "#f4f4f6";
+          ctx.font = "800 52px Inter, 'Noto Sans Thai', system-ui, sans-serif";
+          if (state.winner) {
+            var winText = state.winner === 1 ? "P1 ชนะ!" : (twoP ? "P2 ชนะ!" : "AI ชนะ!");
+            ctx.fillText(winText, W / 2, H / 2 - 18);
+            ctx.font = "500 22px Inter, 'Noto Sans Thai', system-ui, sans-serif";
+            ctx.fillStyle = "rgba(244,244,246,0.68)";
+            ctx.fillText("กดปุ่ม A หรือ START บนจอยเพื่อเล่นใหม่", W / 2, H / 2 + 34);
+          } else {
+            ctx.fillText("หยุดชั่วคราว", W / 2, H / 2 - 24);
+            ctx.font = "500 22px Inter, 'Noto Sans Thai', system-ui, sans-serif";
+            ctx.fillStyle = "rgba(244,244,246,0.68)";
+            ctx.fillText("กด START เพื่อเล่นต่อ  •  กด B เพื่อกลับหน้าเลือกเกม", W / 2, H / 2 + 28);
+          }
+        }
+      }
+
+      var last = performance.now();
+      function loop(now) {
+        var dt = Math.min(0.033, (now - last) / 1000);
+        last = now;
+        update(dt);
+        draw();
+        requestAnimationFrame(loop);
+      }
+
+      resetMatch();
+      DSSI.ready();
+      requestAnimationFrame(loop);
+    })();
+  </script>
+</body>
+</html>

@@ -1,12 +1,12 @@
 import { LitElement, css, html, nothing } from "lit";
 import { customElement, property } from "lit/decorators.js";
 import { shadowResetStyles } from "../styles/shared.ts";
-import type { AppId } from "../types/index.ts";
+import type { CardId } from "../types/index.ts";
 
 @customElement("app-card")
 export class AppCard extends LitElement {
   @property({ type: String })
-  appId: AppId = "youtube";
+  appId: CardId = "youtube";
 
   @property({ type: Boolean })
   focused = false;
@@ -60,6 +60,10 @@ export class AppCard extends LitElement {
 
       .app-tile[data-app="music"] {
         background: radial-gradient(90% 90% at 50% 100%, rgba(29, 185, 84, 0.19), #0f1211 72%);
+      }
+
+      .app-tile[data-app="games"] {
+        background: radial-gradient(90% 90% at 50% 100%, rgba(139, 92, 246, 0.22), #101015 72%);
       }
 
       /* Specular glass edge */
@@ -133,7 +137,8 @@ export class AppCard extends LitElement {
         height: auto;
       }
 
-      .music-icon {
+      .music-icon,
+      .games-icon {
         width: clamp(44px, 4vw, 56px);
         height: auto;
         flex-shrink: 0;
@@ -199,10 +204,12 @@ export class AppCard extends LitElement {
         return "Netflix";
       case "music":
         return "DSSI Music";
+      case "games":
+        return "Games";
     }
   }
 
-  private get focusCol(): 0 | 1 | 2 {
+  private get focusCol(): 0 | 1 | 2 | 3 {
     switch (this.appId) {
       case "youtube":
         return 0;
@@ -210,6 +217,8 @@ export class AppCard extends LitElement {
         return 1;
       case "music":
         return 2;
+      case "games":
+        return 3;
     }
   }
 
@@ -225,6 +234,15 @@ export class AppCard extends LitElement {
 
   private handleClick(e: Event): void {
     e.stopPropagation();
+    if (this.appId === "games") {
+      this.dispatchEvent(
+        new CustomEvent("open-games", {
+          bubbles: true,
+          composed: true,
+        }),
+      );
+      return;
+    }
     this.dispatchEvent(
       new CustomEvent("launch-request", {
         detail: { appId: this.appId },
@@ -278,16 +296,41 @@ export class AppCard extends LitElement {
                     </text>
                   </svg>
                 `
-              : html`
-                  <svg class="music-icon" width="56" height="56" viewBox="0 0 56 56" fill="none" aria-hidden="true">
-                    <rect width="56" height="56" rx="15" fill="#1DB954"></rect>
-                    <path
-                      d="M36.5 16.5V33.2C36.5 36.2 34.0 38.5 30.9 38.5C27.8 38.5 25.5 36.4 25.5 33.7C25.5 31.0 27.8 29.0 30.9 29.0C32.0 29.0 33.0 29.3 33.8 29.7V21.7L23.5 24.3V36.4C23.5 39.4 21.0 41.7 17.9 41.7C14.8 41.7 12.5 39.6 12.5 36.9C12.5 34.2 14.8 32.2 17.9 32.2C19.0 32.2 20.0 32.5 20.8 32.9V19.6C20.8 18.5 21.6 17.5 22.7 17.2L34.0 14.4C35.4 14.1 36.5 15.1 36.5 16.5Z"
-                      fill="#07120B"
-                    ></path>
-                  </svg>
-                  <span class="brand-wordmark">DSSI Music</span>
-                `}
+              : this.appId === "music"
+                ? html`
+                    <svg class="music-icon" width="56" height="56" viewBox="0 0 56 56" fill="none" aria-hidden="true">
+                      <rect width="56" height="56" rx="15" fill="#1DB954"></rect>
+                      <path
+                        d="M36.5 16.5V33.2C36.5 36.2 34.0 38.5 30.9 38.5C27.8 38.5 25.5 36.4 25.5 33.7C25.5 31.0 27.8 29.0 30.9 29.0C32.0 29.0 33.0 29.3 33.8 29.7V21.7L23.5 24.3V36.4C23.5 39.4 21.0 41.7 17.9 41.7C14.8 41.7 12.5 39.6 12.5 36.9C12.5 34.2 14.8 32.2 17.9 32.2C19.0 32.2 20.0 32.5 20.8 32.9V19.6C20.8 18.5 21.6 17.5 22.7 17.2L34.0 14.4C35.4 14.1 36.5 15.1 36.5 16.5Z"
+                        fill="#07120B"
+                      ></path>
+                    </svg>
+                    <span class="brand-wordmark">DSSI Music</span>
+                  `
+                : html`
+                    <svg class="games-icon" width="56" height="56" viewBox="0 0 56 56" fill="none" aria-hidden="true">
+                      <rect width="56" height="56" rx="15" fill="#8B5CF6"></rect>
+                      <rect
+                        x="11"
+                        y="19"
+                        width="34"
+                        height="18"
+                        rx="9"
+                        stroke="#0B0714"
+                        stroke-width="1.8"
+                        fill="#0B0714"
+                      ></rect>
+                      <path
+                        d="M20.5 24.5V31.5M17 28H24"
+                        stroke="#FFFFFF"
+                        stroke-width="1.8"
+                        stroke-linecap="round"
+                      ></path>
+                      <circle cx="34.5" cy="26" r="1.8" fill="#FFFFFF"></circle>
+                      <circle cx="38.5" cy="29.5" r="1.8" fill="#FFFFFF"></circle>
+                    </svg>
+                    <span class="brand-wordmark">Games</span>
+                  `}
         </div>
         <div class="tile-loader">
           ${this.launching && !this.paused ? html`<div class="ring-spinner"></div>` : nothing}

@@ -26,6 +26,7 @@ import {
 } from "../services/ipc.ts";
 import { shadowResetStyles } from "../styles/shared.ts";
 import type { AppId, AudioStatus, FocusTarget, RemoteServerInfo } from "../types/index.ts";
+import type { GameHub } from "./game-hub.ts";
 import type { SettingsView } from "./settings-view.ts";
 
 import "./status-bar.ts";
@@ -34,6 +35,7 @@ import "./remote-sheet.ts";
 import "./audio-sheet.ts";
 import "./settings-view.ts";
 import "./exit-dialog.ts";
+import "./game-hub.ts";
 import "./toast-banner.ts";
 
 const DEFAULT_AUDIO: AudioStatus = {
@@ -74,6 +76,9 @@ export class TvApp extends LitElement {
   @query("settings-view")
   private settingsView?: SettingsView;
 
+  @query("game-hub")
+  private gameHub?: GameHub;
+
   private toastTimer: number | null = null;
   private unlistenAppState: UnlistenFn | null = null;
   private unlistenRemoteClients: UnlistenFn | null = null;
@@ -106,6 +111,7 @@ export class TvApp extends LitElement {
       void this.refreshRemoteInfo();
     },
     onSettingsNav: (key) => this.settingsView?.handleNav(key) ?? false,
+    onGamesNav: (key) => this.gameHub?.handleNav(key) ?? false,
     onRegenerateRemoteToken: () => void this.handleRegenerateRemoteToken(),
     onVolumeChange: (next) => void this.applyVolume(next),
     onMuteToggle: () => void this.toggleMute(),
@@ -166,10 +172,10 @@ export class TvApp extends LitElement {
 
       .app-row {
         display: grid;
-        grid-template-columns: repeat(3, minmax(220px, 380px));
-        gap: clamp(20px, 2.8vw, 38px);
+        grid-template-columns: repeat(4, minmax(190px, 340px));
+        gap: clamp(18px, 2.2vw, 32px);
         width: 100%;
-        max-width: 1216px;
+        max-width: 1460px;
         justify-content: center;
       }
 
@@ -238,7 +244,14 @@ export class TvApp extends LitElement {
           visibility 0s linear 0s;
       }
 
-      @media (max-width: 900px) {
+      @media (max-width: 1100px) {
+        .app-row {
+          grid-template-columns: repeat(2, minmax(200px, 360px));
+          max-width: 760px;
+        }
+      }
+
+      @media (max-width: 640px) {
         .app-row {
           grid-template-columns: 1fr;
           max-width: 420px;
@@ -520,6 +533,7 @@ export class TvApp extends LitElement {
         @open-audio=${() => this.nav.openAudio()}
         @open-settings=${() => this.nav.openSettings()}
         @open-exit=${() => this.nav.openExit()}
+        @open-games=${() => this.nav.openGames()}
         @launch-request=${(e: CustomEvent<{ appId: AppId }>) => void this.handleLaunch(e.detail.appId)}
       >
         <status-bar
@@ -556,6 +570,13 @@ export class TvApp extends LitElement {
               .focused=${this.nav.row === 1 && this.nav.col === 2}
               .launching=${musicLaunching}
               .locked=${musicLocked}
+              .paused=${suspended}
+            ></app-card>
+
+            <app-card
+              appId="games"
+              .focused=${this.nav.row === 1 && this.nav.col === 3}
+              .locked=${this.isBusy}
               .paused=${suspended}
             ></app-card>
           </div>
@@ -616,6 +637,11 @@ export class TvApp extends LitElement {
         @exit-cancel=${() => this.nav.closeOverlays()}
         @exit-confirm=${() => void this.confirmExit()}
       ></exit-dialog>
+
+      <game-hub
+        .open=${this.nav.overlay === "games"}
+        @games-close=${() => this.nav.closeOverlays()}
+      ></game-hub>
 
       <toast-banner .message=${this.toastMessage} .visible=${this.toastVisible}></toast-banner>
     `;

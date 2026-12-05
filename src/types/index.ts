@@ -10,7 +10,10 @@ export type RemoteAction =
   | "home"
   | "play_pause";
 
-export type OverlayMode = null | "remote" | "audio" | "settings" | "exit";
+export type OverlayMode = null | "remote" | "audio" | "settings" | "exit" | "games";
+
+/** Home tiles: streaming apps plus the built-in Game Hub. */
+export type CardId = AppId | "games";
 
 export type SettingsTab = "audio" | "wifi" | "bluetooth" | "remote";
 
@@ -121,4 +124,60 @@ export interface RemoteClientsChangedPayload {
 
 export interface RemoteCommandPayload {
   action: RemoteAction;
+}
+
+// ---------------------------------------------------------------------------
+// DSSI Game Hub (FR-6)
+// ---------------------------------------------------------------------------
+
+export type PadButton = "up" | "down" | "left" | "right" | "a" | "b" | "x" | "y" | "start";
+
+export interface GameControllerSpec {
+  stick: "dpad" | "joystick";
+  buttons: PadButton[];
+}
+
+export interface GameManifest {
+  id: string;
+  name: string;
+  description: string;
+  minPlayers: number;
+  maxPlayers: number;
+  entry: string;
+  cover?: string | null;
+  controller: GameControllerSpec;
+  sdk: number;
+}
+
+export interface GameJoinSlot {
+  slot: number;
+  url: string;
+  qrSvg: string;
+  connected: boolean;
+}
+
+export interface GameSessionInfo {
+  game: GameManifest;
+  gameUrl: string;
+  gameOrigin: string;
+  slots: GameJoinSlot[];
+}
+
+export interface GameInputPayload {
+  slot: number;
+  kind: "button" | "axis";
+  button?: PadButton;
+  pressed?: boolean;
+  x?: number;
+  y?: number;
+}
+
+export interface GamePlayerSlot {
+  slot: number;
+  connected: boolean;
+}
+
+export interface GamePlayersPayload {
+  gameId: string | null;
+  players: GamePlayerSlot[];
 }

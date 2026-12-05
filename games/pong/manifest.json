@@ -1,0 +1,13 @@
+{
+  "id": "pong",
+  "name": "Neon Pong",
+  "description": "ตีลูกปิงปองนีออน 1 คนดวล AI หรือ 2 คนดวลกันสด",
+  "minPlayers": 1,
+  "maxPlayers": 2,
+  "entry": "index.html",
+  "controller": {
+    "stick": "dpad",
+    "buttons": ["a", "b"]
+  },
+  "sdk": 1
+}

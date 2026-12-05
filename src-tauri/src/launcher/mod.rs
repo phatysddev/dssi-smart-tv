@@ -154,6 +154,9 @@ impl AppLauncher {
         // FR-2.1: Close any previously active app before launching a new one.
         // Suppress its exit event so the UI does not flicker to idle mid-switch.
         let had_previous = self.terminate_active_process(true);
+        if let Some(hub) = app_handle.try_state::<crate::game::GameHub>() {
+            hub.end_session();
+        }
 
         let browser = match resolve_browser_for_app(
             app,

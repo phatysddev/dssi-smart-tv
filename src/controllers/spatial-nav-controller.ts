@@ -19,6 +19,8 @@ export interface SpatialNavCallbacks {
   onAudioOpened: () => void;
   onSettingsOpened?: () => void;
   onSettingsNav?: (key: NavKey) => boolean;
+  onGamesOpened?: () => void;
+  onGamesNav?: (key: NavKey) => boolean;
   onRegenerateRemoteToken: () => void;
   onVolumeChange: (nextVolume: number) => void;
   onMuteToggle: () => void;
@@ -43,7 +45,7 @@ const REMOTE_ACTION_TO_NAV: Partial<Record<RemoteAction, NavKey>> = {
  *
  * Grid layout:
  * - Row 0 = [0: Remote, 1: Audio, 2: Settings, 3: Exit]
- * - Row 1 = [0: YouTube, 1: Netflix, 2: DSSI Music]
+ * - Row 1 = [0: YouTube, 1: Netflix, 2: DSSI Music, 3: Games]
  */
 export class SpatialNavController implements ReactiveController {
   private readonly host: ReactiveControllerHost;
@@ -74,7 +76,7 @@ export class SpatialNavController implements ReactiveController {
   setFocusTarget(row: FocusRow, col: FocusCol): void {
     if (this.overlay !== null || this.callbacks.isBusy()) return;
     this.row = row;
-    this.col = row === 1 ? (Math.min(2, col) as FocusCol) : col;
+    this.col = col;
     this.updateAmbientLight();
     this.host.requestUpdate();
   }
@@ -147,6 +149,13 @@ export class SpatialNavController implements ReactiveController {
     this.host.requestUpdate();
   }
 
+  openGames(): void {
+    if (this.callbacks.isBusy()) return;
+    this.overlay = "games";
+    this.host.requestUpdate();
+    this.callbacks.onGamesOpened?.();
+  }
+
   closeOverlays(): void {
     if (this.overlay !== null) {
       this.overlay = null;
@@ -165,6 +174,9 @@ export class SpatialNavController implements ReactiveController {
     } else if (this.row === 1 && this.col === 2) {
       document.documentElement.style.setProperty("--ambient-rgb", "29, 185, 84");
       document.documentElement.style.setProperty("--ambient-alpha", "0.14");
+    } else if (this.row === 1 && this.col === 3) {
+      document.documentElement.style.setProperty("--ambient-rgb", "139, 92, 246");
+      document.documentElement.style.setProperty("--ambient-alpha", "0.16");
     } else {
       document.documentElement.style.setProperty("--ambient-rgb", "255, 255, 255");
       document.documentElement.style.setProperty("--ambient-alpha", "0.05");
@@ -226,10 +238,20 @@ export class SpatialNavController implements ReactiveController {
       return;
     }
 
+    if (this.overlay === "games") {
+      if (this.callbacks.onGamesNav?.(key)) {
+        return;
+      }
+      if (key === "Escape") {
+        this.closeOverlays();
+      }
+      return;
+    }
+
     // Home Launcher (locked while launching or streaming app is active)
     if (this.callbacks.isBusy()) return;
 
-    const rowLen = this.row === 0 ? 4 : 3;
+    const rowLen = 4;
     if (key === "ArrowRight") {
       this.col = ((this.col + 1) % rowLen) as FocusCol;
       this.updateAmbientLight();
@@ -247,7 +269,6 @@ export class SpatialNavController implements ReactiveController {
     } else if (key === "ArrowDown") {
       if (this.row === 0) {
         this.row = 1;
-        this.col = Math.min(2, this.col) as FocusCol;
         this.updateAmbientLight();
         this.host.requestUpdate();
       }
@@ -327,8 +348,10 @@ export class SpatialNavController implements ReactiveController {
       this.callbacks.onLaunch("youtube");
     } else if (this.row === 1 && this.col === 1) {
       this.callbacks.onLaunch("netflix");
-    } else {
+    } else if (this.row === 1 && this.col === 2) {
       this.callbacks.onLaunch("music");
+    } else {
+      this.openGames();
     }
   }
 
