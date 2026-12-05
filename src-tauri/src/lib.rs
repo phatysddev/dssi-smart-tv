@@ -42,8 +42,8 @@ pub fn run() {
     let launcher = AppLauncher::new(&config);
     let inhibitor = InhibitorGuard::start();
     let overlay_manager = OverlayManager::new();
-    let game_hub = game::GameHub::new(
-        game::registry::resolve_games_dir(config.games_dir.clone()),
+    let game_hub = game::GameHub::with_dirs(
+        game::registry::resolve_games_dirs(config.games_dir.clone(), None),
         Arc::new(game::NoopGameBridge),
     );
 
@@ -107,6 +107,14 @@ pub fn run() {
 
             // FR-4.1: Start Embedded Local LAN Remote Server if enabled via `DSSI_REMOTE_ENABLED`.
             let cfg = app.state::<AppConfig>().inner().clone();
+            let resource_dir = app.path().resource_dir().ok();
+            let hub = app.state::<game::GameHub>().inner().clone();
+            hub.set_games_dirs(game::registry::resolve_games_dirs(
+                cfg.games_dir.clone(),
+                resource_dir,
+            ));
+            hub.set_bridge(Arc::new(TauriGameBridge::new(app.handle().clone())));
+
             if cfg.remote_enabled {
                 let launcher_state = app.state::<AppLauncher>().inner().clone();
                 let overlay_state = app.state::<OverlayManager>().inner().clone();
@@ -115,8 +123,6 @@ pub fn run() {
                     launcher_state,
                     overlay_state,
                 ));
-                let hub = app.state::<game::GameHub>().inner().clone();
-                hub.set_bridge(Arc::new(TauriGameBridge::new(app.handle().clone())));
                 match RemoteServer::start(&cfg, bridge, hub) {
                     Ok(server) => {
                         app.manage(server);

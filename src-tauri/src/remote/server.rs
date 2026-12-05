@@ -40,8 +40,15 @@ const REMOTE_UI_HTML: &str = include_str!("assets/remote_ui.html");
 const GAMEPAD_UI_HTML: &str = include_str!("assets/gamepad_ui.html");
 const GAME_SDK_JS: &str = include_str!("../../../sdk/dssi-game-sdk.js");
 
-/// CSP for game assets served to the sandboxed Game Host iframe (loopback only).
-const GAME_ASSET_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'";
+/// Builds the CSP for game assets served to the sandboxed Game Host iframe (`<iframe sandbox="allow-scripts">`).
+/// Because the sandboxed iframe has an opaque origin (`null`), `'self'` would block sub-resources
+/// including `/games/_sdk/dssi-game-sdk.js`; bind explicitly to the loopback server origin instead.
+fn build_game_asset_csp(port: u16) -> String {
+    let origin = format!("http://127.0.0.1:{port}");
+    format!(
+        "default-src {origin}; script-src {origin} 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src {origin} 'unsafe-inline'; img-src {origin} data: blob:; media-src {origin} data: blob:; font-src {origin} data:; connect-src {origin} data: blob:; worker-src {origin} blob:; object-src 'none'; base-uri 'none'; form-action 'none'"
+    )
+}
 
 const REMOTE_UI_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' data:";
 
@@ -835,9 +842,11 @@ fn dispatch_client_command(shared: &SharedState, cmd: ClientMessage) {
     }
 }
 
-fn apply_hardened_headers(response: &mut Response, csp: &'static str) {
+fn apply_hardened_headers(response: &mut Response, csp: &str) {
     let hdrs = response.headers_mut();
-    hdrs.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(csp));
+    let csp_header =
+        HeaderValue::from_str(csp).unwrap_or_else(|_| HeaderValue::from_static("default-src 'none'"));
+    hdrs.insert(header::CONTENT_SECURITY_POLICY, csp_header);
     hdrs.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     hdrs.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     hdrs.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -877,6 +886,8 @@ async fn handle_game_asset(
         return (StatusCode::FORBIDDEN, "Forbidden").into_response();
     }
 
+    let game_csp = build_game_asset_csp(shared.port);
+
     if id == "_sdk" {
         if path != "dssi-game-sdk.js" {
             return (StatusCode::NOT_FOUND, "Not found").into_response();
@@ -886,13 +897,21 @@ async fn handle_game_asset(
             GAME_SDK_JS,
         )
             .into_response();
-        apply_hardened_headers(&mut response, GAME_ASSET_CSP);
+        apply_hardened_headers(&mut response, &game_csp);
+        response.headers_mut().insert(
+            header::ACCESS_CONTROL_ALLOW_ORIGIN,
+            HeaderValue::from_static("*"),
+        );
         return response;
     }
 
-    // Only the currently active game is served.
-    let active_ok = shared.game_hub.active().is_some_and(|a| a.game.id == id);
-    let Some(dir) = shared.game_hub.games_dir().filter(|_| active_ok) else {
+    // Only the currently active game is served, strictly from its own game_dir.
+    let Some(dir) = shared
+        .game_hub
+        .active()
+        .filter(|a| a.game.id == id)
+        .map(|a| a.game_dir)
+    else {
         return (StatusCode::NOT_FOUND, "Not found").into_response();
     };
     let Some(file) = resolve_asset(&dir, &id, &path) else {
@@ -902,7 +921,7 @@ async fn handle_game_asset(
         Ok(bytes) => {
             let mut response =
                 ([(header::CONTENT_TYPE, content_type_for(&file))], bytes).into_response();
-            apply_hardened_headers(&mut response, GAME_ASSET_CSP);
+            apply_hardened_headers(&mut response, &game_csp);
             // Game docs run in an opaque-origin sandbox; allow them to fetch() their own assets.
             response.headers_mut().insert(
                 header::ACCESS_CONTROL_ALLOW_ORIGIN,
@@ -1796,6 +1815,14 @@ mod tests {
         let asset_resp = String::from_utf8_lossy(&asset_buf);
         assert!(asset_resp.starts_with("HTTP/1.1 200 OK"));
         assert!(asset_resp.contains("<html>pong</html>"));
+        assert!(
+            asset_resp.contains(&format!("script-src http://127.0.0.1:{port}")),
+            "expected explicit loopback origin in game CSP, got: {asset_resp}"
+        );
+        assert!(
+            !asset_resp.contains("script-src 'self'"),
+            "opaque-origin sandbox iframe must not rely on 'self' CSP"
+        );
 
         let mut proxied = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         proxied

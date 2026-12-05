@@ -44,6 +44,7 @@ pub enum PadOutbound {
 struct GameSession {
     id: u64,
     game: GameManifest,
+    game_dir: PathBuf,
     token: String,
     /// `slots[i]` = connection id currently holding player `i + 1`.
     slots: Vec<Option<u64>>,
@@ -56,7 +57,7 @@ pub struct GameHub {
 }
 
 struct GameHubInner {
-    games_dir: Option<PathBuf>,
+    games_dirs: Mutex<Vec<PathBuf>>,
     session: Mutex<Option<GameSession>>,
     next_session_id: AtomicU64,
     next_conn_id: AtomicU64,
@@ -69,16 +70,21 @@ struct GameHubInner {
 pub struct ActiveSession {
     pub session_id: u64,
     pub game: GameManifest,
+    pub game_dir: PathBuf,
     pub token: String,
     pub connected: Vec<bool>,
 }
 
 impl GameHub {
     pub fn new(games_dir: Option<PathBuf>, bridge: Arc<dyn GameBridge>) -> Self {
+        Self::with_dirs(games_dir.into_iter().collect(), bridge)
+    }
+
+    pub fn with_dirs(games_dirs: Vec<PathBuf>, bridge: Arc<dyn GameBridge>) -> Self {
         let (outbound_tx, _) = broadcast::channel(64);
         Self {
             inner: Arc::new(GameHubInner {
-                games_dir,
+                games_dirs: Mutex::new(games_dirs),
                 session: Mutex::new(None),
                 next_session_id: AtomicU64::new(0),
                 next_conn_id: AtomicU64::new(0),
@@ -86,6 +92,10 @@ impl GameHub {
                 bridge: Mutex::new(bridge),
             }),
         }
+    }
+
+    pub fn set_games_dirs(&self, dirs: Vec<PathBuf>) {
+        *self.inner.games_dirs.lock().unwrap_or_else(|p| p.into_inner()) = dirs;
     }
 
     /// Attaches the real host bridge after Tauri `AppHandle` becomes available.
@@ -97,15 +107,15 @@ impl GameHub {
         Arc::clone(&self.inner.bridge.lock().unwrap_or_else(|p| p.into_inner()))
     }
 
-    pub fn games_dir(&self) -> Option<PathBuf> {
-        self.inner.games_dir.clone()
+    fn games_dirs(&self) -> Vec<PathBuf> {
+        self.inner.games_dirs.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     pub fn list_games(&self) -> Vec<GameManifest> {
-        match self.inner.games_dir.as_deref() {
-            Some(dir) => registry::scan_games(dir),
-            None => Vec::new(),
-        }
+        registry::scan_games_in_dirs(&self.games_dirs())
+            .into_iter()
+            .map(|(g, _)| g)
+            .collect()
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<PadOutbound> {
@@ -114,10 +124,9 @@ impl GameHub {
 
     /// Starts (or replaces) the active session. Old pads receive `ended`.
     pub fn start_session(&self, game_id: &str) -> AppResult<ActiveSession> {
-        let game = self
-            .list_games()
+        let (game, game_dir) = registry::scan_games_in_dirs(&self.games_dirs())
             .into_iter()
-            .find(|g| g.id == game_id)
+            .find(|(g, _)| g.id == game_id)
             .ok_or_else(|| AppError::NotFound("ไม่พบเกมที่เลือก".to_string()))?;
 
         let id = self.inner.next_session_id.fetch_add(1, Ordering::Relaxed) + 1;
@@ -128,6 +137,7 @@ impl GameHub {
             *guard = Some(GameSession {
                 id,
                 game,
+                game_dir,
                 token: generate_session_token(),
                 slots: vec![None; max],
             });
@@ -158,6 +168,7 @@ impl GameHub {
         guard.as_ref().map(|s| ActiveSession {
             session_id: s.id,
             game: s.game.clone(),
+            game_dir: s.game_dir.clone(),
             token: s.token.clone(),
             connected: s.slots.iter().map(Option::is_some).collect(),
         })

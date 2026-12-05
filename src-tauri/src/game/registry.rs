@@ -111,15 +111,71 @@ fn validate(mut m: GameManifest, folder_name: &str, dir: &Path) -> Option<GameMa
     Some(m)
 }
 
-/// Resolves the games folder: explicit config, else first existing default candidate.
-pub fn resolve_games_dir(configured: Option<PathBuf>) -> Option<PathBuf> {
-    configured.or_else(|| {
-        DEFAULT_GAMES_DIR_CANDIDATES
-            .iter()
-            .map(PathBuf::from)
-            .find(|p| p.is_dir())
-    })
-    .and_then(|p| p.canonicalize().ok())
+const USER_APP_DATA_DIR: &str = "smarttv-launcher";
+const GAMES_SUBDIR: &str = "games";
+
+fn push_unique_dir(out: &mut Vec<PathBuf>, candidate: PathBuf) {
+    if let Ok(canon) = candidate.canonicalize() {
+        if canon.is_dir() && !out.contains(&canon) {
+            out.push(canon);
+        }
+    }
+}
+
+/// Ensures `~/.local/share/smarttv-launcher/games` exists so users can install custom games
+/// without root privileges after installing a `.deb` / `.AppImage` / `.dmg` package.
+fn ensure_user_games_dir() -> Option<PathBuf> {
+    let home = std::env::var("HOME").ok().filter(|s| !s.trim().is_empty())?;
+    let dir = PathBuf::from(home)
+        .join(".local")
+        .join("share")
+        .join(USER_APP_DATA_DIR)
+        .join(GAMES_SUBDIR);
+    let _ = fs::create_dir_all(&dir);
+    Some(dir)
+}
+
+/// Resolves ordered game search directories (highest priority first):
+/// 1. Explicit `DSSI_GAMES_DIR`
+/// 2. User data directory (`~/.local/share/smarttv-launcher/games`)
+/// 3. Tauri bundled resource directory (`<resource_dir>/games`, e.g. `/usr/lib/DSSI Smart TV/games`)
+/// 4. Executable-relative fallback paths
+/// 5. Workspace development directories (`./games`, `../games`)
+pub fn resolve_games_dirs(
+    configured: Option<PathBuf>,
+    resource_dir: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+
+    if let Some(cfg) = configured {
+        push_unique_dir(&mut dirs, cfg);
+    }
+
+    if let Some(user_dir) = ensure_user_games_dir() {
+        push_unique_dir(&mut dirs, user_dir);
+    }
+
+    if let Some(res) = resource_dir {
+        push_unique_dir(&mut dirs, res.join(GAMES_SUBDIR));
+        push_unique_dir(&mut dirs, res.join("_up_").join(GAMES_SUBDIR));
+    }
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(bin_dir) = exe.parent() {
+            push_unique_dir(&mut dirs, bin_dir.join(GAMES_SUBDIR));
+            if let Some(prefix) = bin_dir.parent() {
+                push_unique_dir(&mut dirs, prefix.join("lib").join("DSSI Smart TV").join(GAMES_SUBDIR));
+                push_unique_dir(&mut dirs, prefix.join("lib").join("dssi-smart-tv").join(GAMES_SUBDIR));
+                push_unique_dir(&mut dirs, prefix.join("Resources").join(GAMES_SUBDIR));
+            }
+        }
+    }
+
+    for rel in DEFAULT_GAMES_DIR_CANDIDATES {
+        push_unique_dir(&mut dirs, PathBuf::from(rel));
+    }
+
+    dirs
 }
 
 pub fn scan_games(dir: &Path) -> Vec<GameManifest> {
@@ -152,6 +208,28 @@ pub fn scan_games(dir: &Path) -> Vec<GameManifest> {
         .collect();
     games.sort_by(|a, b| a.name.cmp(&b.name));
     games
+}
+
+/// Scans multiple game directories in priority order, deduplicating by `game.id`
+/// and returning each manifest paired with the directory it lives in.
+pub fn scan_games_in_dirs(dirs: &[PathBuf]) -> Vec<(GameManifest, PathBuf)> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for dir in dirs {
+        for game in scan_games(dir) {
+            if seen.insert(game.id.clone()) {
+                out.push((game, dir.clone()));
+                if out.len() >= MAX_GAMES_SCANNED {
+                    break;
+                }
+            }
+        }
+        if out.len() >= MAX_GAMES_SCANNED {
+            break;
+        }
+    }
+    out.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+    out
 }
 
 /// Safely resolves an asset inside `<games_dir>/<id>/`, rejecting traversal & symlink escape.
@@ -204,5 +282,48 @@ mod tests {
         assert!(!is_safe_relative_path("/etc/passwd"));
         assert!(!is_safe_relative_path(".git/config"));
         assert!(!is_safe_relative_path("a\\b"));
+    }
+
+    #[test]
+    fn merges_user_and_resource_game_dirs_with_priority_dedup() {
+        let base = std::env::temp_dir().join(format!(
+            "dssi-multi-games-{}",
+            crate::remote::auth::generate_session_token()
+        ));
+        let user_games = base.join("user-games");
+        let res_root = base.join("res");
+        let bundled_games = res_root.join("games");
+
+        // Bundled has pong + snake; user overrides pong and adds custom
+        for (root, id, name) in [
+            (&bundled_games, "pong", "Bundled Pong"),
+            (&bundled_games, "snake", "Bundled Snake"),
+            (&user_games, "pong", "Custom Pong"),
+            (&user_games, "tetris", "Tetris"),
+        ] {
+            let g = root.join(id);
+            fs::create_dir_all(&g).unwrap();
+            fs::write(g.join("index.html"), "<html></html>").unwrap();
+            fs::write(
+                g.join("manifest.json"),
+                format!(r#"{{"id":"{id}","name":"{name}","entry":"index.html"}}"#),
+            )
+            .unwrap();
+        }
+
+        let resolved = resolve_games_dirs(Some(user_games.clone()), Some(res_root));
+        assert!(resolved.contains(&user_games.canonicalize().unwrap()));
+        assert!(resolved.contains(&bundled_games.canonicalize().unwrap()));
+
+        let scanned = scan_games_in_dirs(&[
+            user_games.canonicalize().unwrap(),
+            bundled_games.canonicalize().unwrap(),
+        ]);
+        assert_eq!(scanned.len(), 3);
+        let pong = scanned.iter().find(|(g, _)| g.id == "pong").unwrap();
+        assert_eq!(pong.0.name, "Custom Pong");
+        assert_eq!(pong.1, user_games.canonicalize().unwrap());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

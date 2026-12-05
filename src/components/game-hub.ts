@@ -50,11 +50,13 @@ export class GameHub extends LitElement {
   @state() private players: GamePlayerSlot[] = [];
   @state() private gameReady = false;
   @state() private joinRequested = false;
+  @state() private lobbyDismissed = false;
   @state() private error = "";
 
   @query("iframe")
   private frame?: HTMLIFrameElement;
 
+  private readyTimer: number | null = null;
   private unlistenInput: UnlistenFn | null = null;
   private unlistenPlayers: UnlistenFn | null = null;
 
@@ -339,6 +341,7 @@ export class GameHub extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.clearReadyTimer();
     window.removeEventListener("message", this.handleFrameMessage);
     this.unlistenInput?.();
     this.unlistenPlayers?.();
@@ -361,8 +364,12 @@ export class GameHub extends LitElement {
     this.unlistenInput = await onGameInput((payload) => this.forwardInput(payload));
     this.unlistenPlayers = await onGamePlayers((payload) => {
       if (!this.session || payload.gameId !== this.session.game.id) return;
+      const wasLobby = this.isLobbyVisible();
       this.players = payload.players;
       this.postToGame({ type: "players", players: payload.players });
+      if (wasLobby && !this.isLobbyVisible() && this.gameReady) {
+        this.focusGameFrame();
+      }
     });
   }
 
@@ -391,6 +398,17 @@ export class GameHub extends LitElement {
     if (this.phase !== "list") {
       if (key === "Escape") {
         void this.stopGame();
+        return true;
+      }
+      if (
+        key === "Enter" &&
+        this.gameReady &&
+        this.session?.game.minPlayers === 1 &&
+        this.isLobbyVisible()
+      ) {
+        this.lobbyDismissed = true;
+        this.joinRequested = false;
+        this.focusGameFrame();
         return true;
       }
       // Regular TV remote D-pad drives P1 as a convenience.
@@ -430,17 +448,47 @@ export class GameHub extends LitElement {
 
   // ---- Session lifecycle ----
 
+  private clearReadyTimer(): void {
+    if (this.readyTimer !== null) {
+      window.clearTimeout(this.readyTimer);
+      this.readyTimer = null;
+    }
+  }
+
+  private isLobbyVisible(): boolean {
+    const s = this.session;
+    if (!s) return false;
+    const connected = this.players.filter((p) => p.connected).length;
+    return (connected < s.game.minPlayers && !this.lobbyDismissed) || this.joinRequested;
+  }
+
+  private focusGameFrame(): void {
+    void this.updateComplete.then(() => {
+      if (this.phase === "playing" && this.gameReady && !this.isLobbyVisible()) {
+        this.frame?.focus();
+      }
+    });
+  }
+
   private async startGame(game: GameManifest | undefined): Promise<void> {
     if (!game || this.phase !== "list") return;
+    this.clearReadyTimer();
     this.phase = "starting";
     this.error = "";
     this.gameReady = false;
     this.joinRequested = false;
+    this.lobbyDismissed = false;
     try {
       const session = await startGameSession(game.id);
       this.session = session;
       this.players = session.slots.map((s) => ({ slot: s.slot, connected: s.connected }));
       this.phase = "playing";
+      this.readyTimer = window.setTimeout(() => {
+        if (this.phase === "playing" && !this.gameReady) {
+          this.error = "เกมไม่ตอบสนอง (ตรวจสอบการเรียก DSSI.ready() ในเกม)";
+          void this.stopGame();
+        }
+      }, 6000);
     } catch (err) {
       this.phase = "list";
       this.error = `เปิดเกมไม่สำเร็จ: ${String(err)}`;
@@ -448,10 +496,13 @@ export class GameHub extends LitElement {
   }
 
   private async stopGame(): Promise<void> {
+    this.clearReadyTimer();
     const wasActive = this.session !== null;
     this.session = null;
     this.players = [];
     this.gameReady = false;
+    this.joinRequested = false;
+    this.lobbyDismissed = false;
     this.phase = "list";
     window.focus();
     if (wasActive) {
@@ -492,7 +543,11 @@ export class GameHub extends LitElement {
         this.postToGame({ type: "init", game: this.session?.game ?? null, players: this.players });
         break;
       case "ready":
+        this.clearReadyTimer();
         this.gameReady = true;
+        if (!this.isLobbyVisible()) {
+          this.focusGameFrame();
+        }
         break;
       case "vibrate": {
         const slot = Number(d.slot);
@@ -502,9 +557,14 @@ export class GameHub extends LitElement {
         }
         break;
       }
-      case "show_join":
+      case "show_join": {
+        const wasLobby = this.isLobbyVisible();
         this.joinRequested = d.visible !== false;
+        if (wasLobby && !this.isLobbyVisible() && this.gameReady) {
+          this.focusGameFrame();
+        }
         break;
+      }
       case "exit":
         void this.stopGame();
         break;
@@ -516,11 +576,6 @@ export class GameHub extends LitElement {
         break;
     }
   };
-
-  private handleFrameLoad(): void {
-    // Give keyboard focus to the game (SDK forwards Escape/F12/Home back to us).
-    this.frame?.focus();
-  }
 
   // ---- Render ----
 
@@ -542,8 +597,8 @@ export class GameHub extends LitElement {
                 ${this.loading
                   ? html`<span>กำลังโหลดรายการเกม...</span>`
                   : html`<span>
-                      ยังไม่มีเกมติดตั้ง วางโฟลเดอร์เกมที่มี <code>manifest.json</code> ไว้ในโฟลเดอร์
-                      <code>games/</code> หรือกำหนด <code>DSSI_GAMES_DIR</code>
+                      ยังไม่มีเกมติดตั้ง วางโฟลเดอร์เกมที่มี <code>manifest.json</code> ไว้ใน
+                      <code>~/.local/share/smarttv-launcher/games/</code> หรือกำหนด <code>DSSI_GAMES_DIR</code>
                     </span>`}
               </div>
             `
@@ -588,9 +643,8 @@ export class GameHub extends LitElement {
   private renderPlaying() {
     const s = this.session;
     if (!s) return nothing;
-    const connected = this.players.filter((p) => p.connected).length;
     const isConnected = (slot: number) => this.players.some((p) => p.slot === slot && p.connected);
-    const showLobby = connected < s.game.minPlayers || this.joinRequested;
+    const showLobby = this.isLobbyVisible();
     const openSlots = s.slots.filter((slot) => !isConnected(slot.slot));
 
     return html`
@@ -601,7 +655,6 @@ export class GameHub extends LitElement {
           allow="autoplay; gamepad"
           referrerpolicy="no-referrer"
           title=${s.game.name}
-          @load=${this.handleFrameLoad}
         ></iframe>
         ${!this.gameReady ? html`<div class="loading">กำลังโหลด ${s.game.name}...</div>` : nothing}
         ${showLobby
@@ -622,6 +675,9 @@ export class GameHub extends LitElement {
                     `,
                   )}
                 </div>
+                ${s.game.minPlayers === 1 && this.gameReady
+                  ? html`<p>หรือกด Enter เพื่อเล่นด้วยรีโมท/คีย์บอร์ด</p>`
+                  : nothing}
                 <p>กด Esc หรือปุ่ม Back บนรีโมทเพื่อออก</p>
               </div>
             `
