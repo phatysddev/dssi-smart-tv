@@ -147,6 +147,10 @@ pub const MAX_PAD_HUD_TEXT_LEN: usize = 40;
 pub const MAX_GAME_SAVE_BYTES: usize = 64 * 1024;
 /// Maximum top-level key count in per-game persistent save data.
 pub const MAX_GAME_SAVE_KEYS: usize = 128;
+/// Maximum file size for a game cover image embedded as a data URI (2 MB).
+pub const MAX_GAME_COVER_BYTES: u64 = 2 * 1024 * 1024;
+/// Maximum length of a game's genre tag.
+pub const MAX_GAME_GENRE_LEN: usize = 32;
 
 /// Validated runtime configuration loaded from `DSSI_*` environment variables.
 #[derive(Debug, Clone, PartialEq, Eq)]

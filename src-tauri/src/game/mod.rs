@@ -125,9 +125,31 @@ impl GameHub {
     }
 
     pub fn list_games(&self) -> Vec<GameManifest> {
+        let data_dir = self
+            .inner
+            .data_dir
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         registry::scan_games_in_dirs(&self.games_dirs())
             .into_iter()
-            .map(|(g, _)| g)
+            .map(|(mut g, _)| {
+                if let Some(dir) = data_dir.as_deref() {
+                    let saved = storage::load_game_data(dir, &g.id);
+                    g.best_score = saved
+                        .get("bestScore")
+                        .and_then(|v| v.as_i64())
+                        .or_else(|| saved.get("best").and_then(|v| v.as_i64()))
+                        .or_else(|| {
+                            saved
+                                .get("career")
+                                .and_then(|c| c.get("bestScore"))
+                                .and_then(|v| v.as_i64())
+                        })
+                        .filter(|&n| n > 0);
+                }
+                g
+            })
             .collect()
     }
 

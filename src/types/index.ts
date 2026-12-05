@@ -142,10 +142,14 @@ export interface GameManifest {
   id: string;
   name: string;
   description: string;
+  genre?: string | null;
+  accent?: string | null;
   minPlayers: number;
   maxPlayers: number;
   entry: string;
   cover?: string | null;
+  coverDataUrl?: string | null;
+  bestScore?: number | null;
   controller: GameControllerSpec;
   sdk: number;
 }

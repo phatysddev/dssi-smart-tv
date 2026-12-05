@@ -1,6 +1,7 @@
 use crate::config::{
-    DEFAULT_GAMES_DIR_CANDIDATES, MAX_GAMES_SCANNED, MAX_GAME_ASSET_BYTES, MAX_GAME_ID_LEN,
-    MAX_GAME_MANIFEST_BYTES, MAX_GAME_PLAYERS, MAX_GAME_TEXT_LEN, MAX_PAD_LABEL_LEN,
+    DEFAULT_GAMES_DIR_CANDIDATES, MAX_GAMES_SCANNED, MAX_GAME_ASSET_BYTES, MAX_GAME_COVER_BYTES,
+    MAX_GAME_GENRE_LEN, MAX_GAME_ID_LEN, MAX_GAME_MANIFEST_BYTES, MAX_GAME_PLAYERS,
+    MAX_GAME_TEXT_LEN, MAX_PAD_LABEL_LEN,
 };
 use super::protocol::PadButton;
 use serde::{Deserialize, Serialize};
@@ -89,6 +90,10 @@ pub struct GameManifest {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genre: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent: Option<String>,
     #[serde(default = "one")]
     pub min_players: u8,
     #[serde(default = "two")]
@@ -97,6 +102,10 @@ pub struct GameManifest {
     pub entry: String,
     #[serde(default)]
     pub cover: Option<String>,
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub cover_data_url: Option<String>,
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub best_score: Option<i64>,
     #[serde(default)]
     pub controller: ControllerSpec,
     #[serde(default = "sdk_v")]
@@ -130,6 +139,99 @@ fn sanitize_text(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).take(MAX_GAME_TEXT_LEN).collect()
 }
 
+fn sanitize_genre(raw: Option<String>) -> Option<String> {
+    raw.and_then(|s| {
+        let clean: String = s
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(MAX_GAME_GENRE_LEN)
+            .collect();
+        let trimmed = clean.trim().to_string();
+        (!trimmed.is_empty()).then_some(trimmed)
+    })
+}
+
+fn sanitize_accent(raw: Option<String>) -> Option<String> {
+    raw.and_then(|s| {
+        let trimmed = s.trim();
+        let bytes = trimmed.as_bytes();
+        if bytes.len() == 7
+            && bytes[0] == b'#'
+            && bytes[1..].iter().all(|b| b.is_ascii_hexdigit())
+        {
+            Some(trimmed.to_ascii_lowercase())
+        } else {
+            None
+        }
+    })
+}
+
+/// RFC 4648 base64 encoder for embedding validated local cover artwork into strict-CSP `data:` URIs.
+pub fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn cover_mime_for(path: &Path) -> Option<&'static str> {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("webp") => Some("image/webp"),
+        Some("png") => Some("image/png"),
+        Some("jpg" | "jpeg") => Some("image/jpeg"),
+        Some("gif") => Some("image/gif"),
+        Some("svg") => Some("image/svg+xml"),
+        _ => None,
+    }
+}
+
+fn load_cover_data_url(dir: &Path, rel: &str) -> Option<String> {
+    if !is_safe_relative_path(rel) {
+        return None;
+    }
+    let root = dir.canonicalize().ok()?;
+    let full = root.join(rel).canonicalize().ok()?;
+    if !full.starts_with(&root) {
+        return None;
+    }
+    let mime = cover_mime_for(&full)?;
+    let meta = fs::metadata(&full).ok()?;
+    if !meta.is_file() || meta.len() > MAX_GAME_COVER_BYTES {
+        return None;
+    }
+    let bytes = fs::read(&full).ok()?;
+    Some(format!("data:{mime};base64,{}", base64_encode(&bytes)))
+}
+
+fn detect_default_cover(dir: &Path) -> Option<String> {
+    ["cover.webp", "cover.png", "cover.jpg", "cover.jpeg", "cover.svg"]
+        .into_iter()
+        .find(|name| dir.join(name).is_file())
+        .map(str::to_string)
+}
+
 fn validate(mut m: GameManifest, folder_name: &str, dir: &Path) -> Option<GameManifest> {
     if !is_valid_game_id(&m.id) || m.id != folder_name {
         return None;
@@ -137,11 +239,19 @@ fn validate(mut m: GameManifest, folder_name: &str, dir: &Path) -> Option<GameMa
     if m.sdk > GAME_SDK_VERSION || !is_safe_relative_path(&m.entry) || !dir.join(&m.entry).is_file() {
         return None;
     }
-    if let Some(cover) = &m.cover {
-        if !is_safe_relative_path(cover) {
-            m.cover = None;
-        }
+    if m.cover.is_none() {
+        m.cover = detect_default_cover(dir);
     }
+    m.cover_data_url = m
+        .cover
+        .as_deref()
+        .and_then(|rel| load_cover_data_url(dir, rel));
+    if m.cover_data_url.is_none() {
+        m.cover = None;
+    }
+    m.genre = sanitize_genre(m.genre);
+    m.accent = sanitize_accent(m.accent);
+    m.best_score = None;
     m.max_players = m.max_players.clamp(1, MAX_GAME_PLAYERS);
     m.min_players = m.min_players.clamp(1, m.max_players);
     m.name = sanitize_text(&m.name);
@@ -367,5 +477,68 @@ mod tests {
         assert_eq!(pong.1, user_games.canonicalize().unwrap());
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn encodes_rfc4648_base64_and_embeds_safe_game_covers() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+
+        let base = std::env::temp_dir().join(format!(
+            "dssi-cover-{}",
+            crate::remote::auth::generate_session_token()
+        ));
+        let g = base.join("demo");
+        fs::create_dir_all(&g).unwrap();
+        fs::write(g.join("index.html"), "<html></html>").unwrap();
+        fs::write(
+            g.join("cover.svg"),
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>"#,
+        )
+        .unwrap();
+        fs::write(
+            g.join("manifest.json"),
+            r##"{"id":"demo","name":"Demo","genre":"Arcade","accent":"#4F9DFF"}"##,
+        )
+        .unwrap();
+
+        let games = scan_games(&base);
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].cover.as_deref(), Some("cover.svg"));
+        assert_eq!(games[0].genre.as_deref(), Some("Arcade"));
+        assert_eq!(games[0].accent.as_deref(), Some("#4f9dff"));
+        assert!(games[0]
+            .cover_data_url
+            .as_deref()
+            .is_some_and(|u| u.starts_with("data:image/svg+xml;base64,")));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn workspace_games_include_pong_and_snake_with_webp_covers_and_skip_template() {
+        let workspace_games = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("games");
+        let games = scan_games(&workspace_games);
+        let ids: Vec<&str> = games.iter().map(|g| g.id.as_str()).collect();
+        assert!(ids.contains(&"pong"));
+        assert!(ids.contains(&"snake"));
+        assert!(!ids.contains(&"_template"));
+        for g in games {
+            if g.id == "pong" || g.id == "snake" {
+                assert!(
+                    g.cover_data_url
+                        .as_deref()
+                        .is_some_and(|u| u.starts_with("data:image/webp;base64,")),
+                    "expected embedded WebP cover for {}",
+                    g.id
+                );
+            }
+        }
     }
 }

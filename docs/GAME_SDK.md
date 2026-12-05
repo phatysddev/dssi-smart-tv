@@ -30,6 +30,9 @@ games/
   "id": "my-game",
   "name": "My Awesome Game",
   "description": "คำอธิบายสั้นๆ แสดงบนการ์ดเลือกเกม",
+  "genre": "Arcade",
+  "accent": "#4f9dff",
+  "cover": "cover.webp",
   "minPlayers": 1,
   "maxPlayers": 2,
   "entry": "index.html",
@@ -50,12 +53,17 @@ games/
 | `id` | `string` | รหัสเกม `[a-z0-9-_]` ยาวไม่เกิน 32 ตัวอักษร และต้องตรงกับชื่อโฟลเดอร์ |
 | `name` | `string` | ชื่อเกมที่แสดงบนทีวีและบนหน้าจอจอยมือถือ |
 | `description` | `string` | คำอธิบายสั้นๆ (ไม่บังคับ) |
+| `genre` | `string` | แนวเกมแสดงบนการ์ด Hero Spotlight (ไม่เกิน 32 ตัวอักษร, ไม่บังคับ) |
+| `accent` | `"#RRGGBB"` | สีธีมหลักของเกมบนหน้า Game Hub และพื้นหลังเรืองแสง (ไม่บังคับ) |
+| `cover` | `string` | ไฟล์ภาพปก 16:9 (`.webp`/`.png`/`.jpg`/`.svg`, ไม่เกิน 2 MB) — หากไม่ระบุ ระบบจะค้นหา `cover.webp` / `cover.png` / `cover.jpg` / `cover.svg` ให้อัตโนมัติ |
 | `minPlayers` / `maxPlayers` | `1 \| 2` | จำนวนผู้เล่นขั้นต่ำและสูงสุด (หากมีสล็อตว่างจะขึ้น QR มุมขวาล่างตลอด) |
 | `entry` | `string` | ไฟล์ HTML หลักของเกม (ค่าเริ่มต้น `"index.html"`) |
 | `controller.stick` | `"dpad" \| "joystick" \| "none"` | ฝั่งซ้ายของจอยมือถือ (`"none"` จะซ่อนคันโยกและขยายปุ่มกดให้อยู่ตรงกลาง เหมาะกับเกม Quiz / Party) |
 | `controller.buttons` | `("a" \| "b" \| "x" \| "y")[]` | ปุ่มกดฝั่งขวา (1–4 ปุ่ม; มีปุ่ม `START` ให้บนแถบด้านบนเสมอ) |
 | `controller.labels` | `Record<"a"\|"b"\|"x"\|"y", string>` | ป้ายกำกับสั้นๆ ใต้ตัวอักษรปุ่ม (ไม่เกิน 12 ตัวอักษร) และเปลี่ยนแบบเรียลไทม์ระหว่างเล่นได้ผ่าน `DSSI.setController` |
 | `sdk` | `1` | เวอร์ชันของ DSSI Game SDK |
+
+> **หมายเหตุ:** หากเกมบันทึกคีย์ `bestScore`, `best` หรือ `career.bestScore` ไว้ใน `DSSI.storage` ตัว Game Hub จะดึงค่าสถิติสูงสุดมาแสดงเป็นเหรียญรางวัลบนหน้าเลือกเกมให้อัตโนมัติ
 
 ---
 

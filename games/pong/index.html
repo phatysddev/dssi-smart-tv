@@ -232,8 +232,13 @@
             if (twoP) DSSI.vibrate(2, 140);
             spawnSparks(W - 40, b.y, "#4f9dff", 26);
             beep(700, 0.18, "triangle", 0.1);
-            if (state.p1.score >= WIN_SCORE) state.winner = 1;
-            else resetBall(1);
+            if (state.p1.score >= WIN_SCORE) {
+              state.winner = 1;
+              var wins = (Number(DSSI.storage.get("bestScore", 0)) || 0) + 1;
+              DSSI.storage.set("bestScore", wins);
+            } else {
+              resetBall(1);
+            }
             syncPongPadHud();
           }
         }
