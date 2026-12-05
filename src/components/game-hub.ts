@@ -4,6 +4,9 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import {
   endGameSession,
   gamePadVibrate,
+  gameSaveData,
+  gameSetController,
+  gameSetPadHud,
   isTauriRuntime,
   listGames,
   onGameInput,
@@ -12,11 +15,13 @@ import {
 } from "../services/ipc.ts";
 import { shadowResetStyles } from "../styles/shared.ts";
 import type {
+  GameControllerSpec,
   GameInputPayload,
   GameManifest,
   GamePlayerSlot,
   GameSessionInfo,
   NavKey,
+  PadButton,
 } from "../types/index.ts";
 
 const SDK_VERSION = 1;
@@ -540,7 +545,12 @@ export class GameHub extends LitElement {
 
     switch (d.type) {
       case "hello":
-        this.postToGame({ type: "init", game: this.session?.game ?? null, players: this.players });
+        this.postToGame({
+          type: "init",
+          game: this.session?.game ?? null,
+          players: this.players,
+          storage: this.session?.saveData ?? {},
+        });
         break;
       case "ready":
         this.clearReadyTimer();
@@ -551,10 +561,56 @@ export class GameHub extends LitElement {
         break;
       case "vibrate": {
         const slot = Number(d.slot);
-        const ms = Number(d.ms);
-        if (Number.isInteger(slot) && slot >= 1 && slot <= 2 && Number.isFinite(ms)) {
-          void gamePadVibrate(slot, ms).catch(() => {});
+        if (!Number.isInteger(slot) || slot < 0 || slot > 2) break;
+        if (Array.isArray(d.pattern)) {
+          const pattern = d.pattern.map(Number).filter(Number.isFinite);
+          if (pattern.length > 0) {
+            void gamePadVibrate(slot, pattern).catch(() => {});
+          }
+        } else {
+          const ms = Number(d.ms);
+          if (Number.isFinite(ms)) {
+            void gamePadVibrate(slot, ms).catch(() => {});
+          }
         }
+        break;
+      }
+      case "save_storage": {
+        if (d.data && typeof d.data === "object" && !Array.isArray(d.data)) {
+          const next = d.data as Record<string, unknown>;
+          if (this.session) {
+            this.session = { ...this.session, saveData: next };
+          }
+          void gameSaveData(next).catch(() => {});
+        }
+        break;
+      }
+      case "set_controller": {
+        const slot = Number(d.slot ?? 0);
+        const raw = d.controller as Partial<GameControllerSpec> | undefined;
+        if (!Number.isInteger(slot) || slot < 0 || slot > 2 || !raw || typeof raw !== "object") break;
+        const stick =
+          raw.stick === "joystick" || raw.stick === "none" || raw.stick === "dpad"
+            ? raw.stick
+            : "dpad";
+        const buttons = Array.isArray(raw.buttons)
+          ? raw.buttons.filter((b): b is PadButton =>
+              ["a", "b", "x", "y"].includes(String(b)),
+            )
+          : (["a", "b"] as PadButton[]);
+        const labels =
+          raw.labels && typeof raw.labels === "object" && !Array.isArray(raw.labels)
+            ? (raw.labels as GameControllerSpec["labels"])
+            : undefined;
+        void gameSetController(slot, { stick, buttons, labels }).catch(() => {});
+        break;
+      }
+      case "set_pad_hud": {
+        const slot = Number(d.slot ?? 0);
+        if (!Number.isInteger(slot) || slot < 0 || slot > 2) break;
+        const text = typeof d.text === "string" ? d.text : "";
+        const accent = typeof d.accent === "string" ? d.accent : null;
+        void gameSetPadHud(slot, text, accent).catch(() => {});
         break;
       }
       case "show_join": {

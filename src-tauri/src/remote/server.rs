@@ -503,11 +503,13 @@ impl RemoteServer {
             })
             .collect::<AppResult<Vec<_>>>()?;
         let game_origin = format!("http://127.0.0.1:{}", self.shared.port);
+        let save_data = self.shared.game_hub.load_active_save_data();
         Ok(GameSessionInfo {
             game_url: format!("{game_origin}/games/{}/{}", active.game.id, active.game.entry),
             game_origin,
             game: active.game,
             slots,
+            save_data,
         })
     }
 
@@ -983,11 +985,17 @@ async fn handle_pad_ws_upgrade(
             .into_response();
     };
 
+    let (welcome_ctrl, welcome_hud) = shared
+        .game_hub
+        .slot_welcome(session_id, slot)
+        .unwrap_or_else(|| (game.controller.clone(), Default::default()));
+
     let joined = serde_json::json!({
         "type": "joined",
         "slot": slot,
         "game": game.name,
-        "controller": game.controller,
+        "controller": welcome_ctrl,
+        "hud": welcome_hud,
     })
     .to_string();
 
@@ -1035,8 +1043,17 @@ async fn handle_pad_connection(
     loop {
         tokio::select! {
             out = pad_rx.recv() => match out {
-                Ok(PadOutbound::Vibrate { session_id: sid, slot: target, ms }) if sid == session_id && target == slot => {
-                    let msg = format!(r#"{{"type":"vibrate","ms":{ms}}}"#);
+                Ok(PadOutbound::Vibrate { session_id: sid, slot: target, pattern }) if sid == session_id && (target == 0 || target == slot) => {
+                    let first = pattern.first().copied().unwrap_or(60);
+                    let msg = serde_json::json!({ "type": "vibrate", "ms": first, "pattern": pattern }).to_string();
+                    if sink.send(Message::Text(msg.into())).await.is_err() { break; }
+                }
+                Ok(PadOutbound::Controller { session_id: sid, slot: target, controller }) if sid == session_id && (target == 0 || target == slot) => {
+                    let msg = serde_json::json!({ "type": "controller", "controller": controller }).to_string();
+                    if sink.send(Message::Text(msg.into())).await.is_err() { break; }
+                }
+                Ok(PadOutbound::Hud { session_id: sid, slot: target, hud }) if sid == session_id && (target == 0 || target == slot) => {
+                    let msg = serde_json::json!({ "type": "hud", "text": hud.text, "accent": hud.accent }).to_string();
                     if sink.send(Message::Text(msg.into())).await.is_err() { break; }
                 }
                 Ok(PadOutbound::Ended { session_id: sid }) if sid == session_id => {
@@ -1884,7 +1901,36 @@ mod tests {
             .unwrap()
             .into_text()
             .unwrap();
-        assert_eq!(vib.as_str(), r#"{"type":"vibrate","ms":600}"#);
+        assert_eq!(vib.as_str(), r#"{"ms":600,"pattern":[600],"type":"vibrate"}"#);
+
+        hub.set_pad_hud(1, "SCORE 42\n".to_string(), Some("#32D74B".to_string()))
+            .unwrap();
+        let hud_msg = tokio::time::timeout(Duration::from_secs(2), ws1.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap();
+        assert!(hud_msg.contains(r#""type":"hud""#) && hud_msg.contains("SCORE 42") && hud_msg.contains("#32d74b"));
+
+        hub.set_controller(
+            2,
+            crate::game::registry::ControllerSpec {
+                stick: crate::game::registry::StickKind::Joystick,
+                buttons: vec![PadButton::A, PadButton::B],
+                labels: [("a".to_string(), "BOOST".to_string())].into_iter().collect(),
+            },
+        )
+        .unwrap();
+        let ctrl_msg = tokio::time::timeout(Duration::from_secs(2), ws2.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap();
+        assert!(ctrl_msg.contains(r#""type":"controller""#) && ctrl_msg.contains("BOOST"));
 
         hub.end_session();
         let ended = tokio::time::timeout(Duration::from_secs(2), ws2.next())

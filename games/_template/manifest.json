@@ -1,0 +1,17 @@
+{
+  "id": "my-game",
+  "name": "My TV Game",
+  "description": "ตัวอย่างเริ่มต้นสำหรับสร้างเกม 1-2 คนด้วย DSSI Game SDK",
+  "minPlayers": 1,
+  "maxPlayers": 2,
+  "entry": "index.html",
+  "controller": {
+    "stick": "joystick",
+    "buttons": ["a", "b"],
+    "labels": {
+      "a": "DASH",
+      "b": "PULSE"
+    }
+  },
+  "sdk": 1
+}

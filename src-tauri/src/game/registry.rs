@@ -1,9 +1,10 @@
 use crate::config::{
     DEFAULT_GAMES_DIR_CANDIDATES, MAX_GAMES_SCANNED, MAX_GAME_ASSET_BYTES, MAX_GAME_ID_LEN,
-    MAX_GAME_MANIFEST_BYTES, MAX_GAME_PLAYERS, MAX_GAME_TEXT_LEN,
+    MAX_GAME_MANIFEST_BYTES, MAX_GAME_PLAYERS, MAX_GAME_TEXT_LEN, MAX_PAD_LABEL_LEN,
 };
 use super::protocol::PadButton;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -15,6 +16,7 @@ pub enum StickKind {
     #[default]
     Dpad,
     Joystick,
+    None,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,6 +26,8 @@ pub struct ControllerSpec {
     pub stick: StickKind,
     #[serde(default = "default_buttons")]
     pub buttons: Vec<PadButton>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub labels: BTreeMap<String, String>,
 }
 
 fn default_buttons() -> Vec<PadButton> {
@@ -32,7 +36,48 @@ fn default_buttons() -> Vec<PadButton> {
 
 impl Default for ControllerSpec {
     fn default() -> Self {
-        Self { stick: StickKind::Dpad, buttons: default_buttons() }
+        Self {
+            stick: StickKind::Dpad,
+            buttons: default_buttons(),
+            labels: BTreeMap::new(),
+        }
+    }
+}
+
+impl ControllerSpec {
+    /// Normalizes buttons and button labels so manifests and runtime `set_controller` calls are safe.
+    pub fn sanitize(mut self) -> Self {
+        self.buttons.retain(|b| {
+            !matches!(
+                b,
+                PadButton::Up | PadButton::Down | PadButton::Left | PadButton::Right | PadButton::Start
+            )
+        });
+        let mut deduped = Vec::with_capacity(self.buttons.len());
+        for b in self.buttons {
+            if !deduped.contains(&b) {
+                deduped.push(b);
+            }
+        }
+        self.buttons = deduped.into_iter().take(4).collect();
+
+        let mut clean_labels = BTreeMap::new();
+        for (k, v) in self.labels {
+            let key = k.trim().to_ascii_lowercase();
+            if matches!(key.as_str(), "a" | "b" | "x" | "y") {
+                let val: String = v
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(MAX_PAD_LABEL_LEN)
+                    .collect();
+                let trimmed = val.trim().to_string();
+                if !trimmed.is_empty() {
+                    clean_labels.insert(key, trimmed);
+                }
+            }
+        }
+        self.labels = clean_labels;
+        self
     }
 }
 
@@ -104,10 +149,7 @@ fn validate(mut m: GameManifest, folder_name: &str, dir: &Path) -> Option<GameMa
     if m.name.trim().is_empty() {
         return None;
     }
-    m.controller.buttons.retain(|b| {
-        !matches!(b, PadButton::Up | PadButton::Down | PadButton::Left | PadButton::Right | PadButton::Start)
-    });
-    m.controller.buttons.dedup();
+    m.controller = m.controller.sanitize();
     Some(m)
 }
 

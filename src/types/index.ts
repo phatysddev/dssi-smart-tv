@@ -133,8 +133,9 @@ export interface RemoteCommandPayload {
 export type PadButton = "up" | "down" | "left" | "right" | "a" | "b" | "x" | "y" | "start";
 
 export interface GameControllerSpec {
-  stick: "dpad" | "joystick";
+  stick: "dpad" | "joystick" | "none";
   buttons: PadButton[];
+  labels?: Partial<Record<"a" | "b" | "x" | "y", string>>;
 }
 
 export interface GameManifest {
@@ -161,6 +162,7 @@ export interface GameSessionInfo {
   gameUrl: string;
   gameOrigin: string;
   slots: GameJoinSlot[];
+  saveData?: Record<string, unknown>;
 }
 
 export interface GameInputPayload {

@@ -1,4 +1,6 @@
+use crate::config::MAX_PAD_HUD_TEXT_LEN;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 pub const GAME_INPUT_EVENT: &str = "game-input";
 pub const GAME_PLAYERS_EVENT: &str = "game-players";
@@ -102,6 +104,42 @@ pub struct GamePlayersPayload {
     pub players: Vec<GamePlayerSlot>,
 }
 
+/// Live status pill shown on a player's phone gamepad topbar.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PadHudState {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent: Option<String>,
+}
+
+impl PadHudState {
+    pub fn sanitize(text: String, accent: Option<String>) -> Self {
+        let clean_text: String = text
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(MAX_PAD_HUD_TEXT_LEN)
+            .collect();
+        let clean_accent = accent.and_then(|raw| {
+            let trimmed = raw.trim();
+            let bytes = trimmed.as_bytes();
+            if bytes.len() == 7
+                && bytes[0] == b'#'
+                && bytes[1..].iter().all(|b| b.is_ascii_hexdigit())
+            {
+                Some(trimmed.to_ascii_lowercase())
+            } else {
+                None
+            }
+        });
+        Self {
+            text: clean_text.trim().to_string(),
+            accent: clean_accent,
+        }
+    }
+}
+
 /// Join info returned to the frontend lobby.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -121,6 +159,8 @@ pub struct GameSessionInfo {
     /// Exact origin used for `postMessage` target/source validation.
     pub game_origin: String,
     pub slots: Vec<GameJoinSlot>,
+    #[serde(default)]
+    pub save_data: Map<String, Value>,
 }
 
 #[cfg(test)]

@@ -1,23 +1,25 @@
 # DSSI Game SDK v1 — คู่มือนักพัฒนาเกม
 
-DSSI Smart TV รองรับระบบ **Game Hub** ที่เปลี่ยนสมาร์ทโฟนของผู้เล่น (1–2 คน) ให้กลายเป็นจอยเกมผ่านการสแกน QR Code บนจอทีวี นักพัฒนาสามารถสร้างเกมด้วยเทคโนโลยีเว็บใดก็ได้ (HTML5 Canvas, TypeScript/Vite, Phaser, PixiJS หรือ WebAssembly เช่น Godot Web Export) เพียงวางโฟลเดอร์เกมลงใน `games/<game-id>/` พร้อมไฟล์ `manifest.json`
+DSSI Smart TV มาพร้อม **DSSI Game SDK v1** ที่ทำหน้าที่เป็น 2D Couch-TV Game Engine ขนาดกะทัดรัดในตัว ช่วยให้นักพัฒนาสร้างเกม 1–2 คนบนทีวีด้วยโค้ดเพียงไม่กี่สิบบรรทัด โดยได้ระบบ **จอยมือถือ via QR, บันทึกข้อมูลเกมถาวร, เสียงซินธ์ + เพลงประกอบ, เอฟเฟกต์อนุภาค/สั่นกล้อง, จอย USB/Bluetooth, และเมนูหยุดชั่วคราว (Pause Menu)** พร้อมใช้งานทันที
+
+เริ่มต้นเร็วที่สุดด้วยการคัดลอกโฟลเดอร์ต้นแบบ [`games/_template/`](../games/_template/) ไปเป็น `games/<your-game-id>/`
 
 ---
 
-## 1. โครงสร้างโฟลเดอร์เกม
+## 1. โครงสร้างโฟลเดอร์เกมและตำแหน่งติดตั้ง
 
 ```text
 games/
 └── my-game/                  # ชื่อโฟลเดอร์ต้องตรงกับ "id" ใน manifest.json ([a-z0-9-_])
-    ├── manifest.json         # ข้อมูลเกมและรูปแบบปุ่มบนจอยมือถือ
+    ├── manifest.json         # ข้อมูลเกม รูปแบบจอย และป้ายชื่อปุ่มบนมือถือ
     ├── index.html            # ไฟล์เริ่มต้นของเกม
     └── assets/               # ไฟล์สคริปต์ ภาพ เสียง หรือ .wasm / .pck เพิ่มเติม (ถ้ามี)
 ```
 
-สามารถวางโฟลเดอร์เกมได้ในตำแหน่งต่อไปนี้ (เรียงตามลำดับความสำคัญ):
+ลำดับความสำคัญในการค้นหาโฟลเดอร์เกม:
 1. โฟลเดอร์ที่กำหนดผ่าน `DSSI_GAMES_DIR=/path/to/games`
-2. `~/.local/share/smarttv-launcher/games/<game-id>/` (แนะนำสำหรับเครื่องที่ติดตั้งผ่าน `.deb` / `AppImage` เพราะไม่ต้องใช้สิทธิ์ root)
-3. โฟลเดอร์เกมมาตรฐานที่มากับแพ็กเกจติดตั้ง (`games/` ใน Tauri resource bundle หรือ `./games` ตอนพัฒนา)
+2. `~/.local/share/smarttv-launcher/games/<game-id>/` (สำหรับติดตั้งเกมเพิ่มเองโดยไม่ต้องใช้สิทธิ์ root)
+3. โฟลเดอร์เกมมาตรฐานที่ติดมากับแพ็กเกจติดตั้ง (`resource_dir/games` หรือ `./games` ตอนพัฒนา)
 
 ---
 
@@ -32,8 +34,12 @@ games/
   "maxPlayers": 2,
   "entry": "index.html",
   "controller": {
-    "stick": "dpad",
-    "buttons": ["a", "b"]
+    "stick": "joystick",
+    "buttons": ["a", "b"],
+    "labels": {
+      "a": "DASH",
+      "b": "BOMB"
+    }
   },
   "sdk": 1
 }
@@ -42,75 +48,91 @@ games/
 | ฟิลด์ | ประเภท | คำอธิบาย |
 | :--- | :--- | :--- |
 | `id` | `string` | รหัสเกม `[a-z0-9-_]` ยาวไม่เกิน 32 ตัวอักษร และต้องตรงกับชื่อโฟลเดอร์ |
-| `name` | `string` | ชื่อเกมที่จะแสดงบนทีวีและบนหน้าจอจอยมือถือ |
+| `name` | `string` | ชื่อเกมที่แสดงบนทีวีและบนหน้าจอจอยมือถือ |
 | `description` | `string` | คำอธิบายสั้นๆ (ไม่บังคับ) |
-| `minPlayers` | `1 \| 2` | จำนวนผู้เล่นขั้นต่ำก่อนซ่อนหน้าจอ Lobby QR อัตโนมัติ |
-| `maxPlayers` | `1 \| 2` | จำนวนผู้เล่นสูงสุด (หากยังมีสล็อตว่าง จะแสดง QR ขนาดเล็กมุมขวาล่างให้ผู้เล่นคนที่ 2 สแกนตามเข้ามาได้ตลอด) |
+| `minPlayers` / `maxPlayers` | `1 \| 2` | จำนวนผู้เล่นขั้นต่ำและสูงสุด (หากมีสล็อตว่างจะขึ้น QR มุมขวาล่างตลอด) |
 | `entry` | `string` | ไฟล์ HTML หลักของเกม (ค่าเริ่มต้น `"index.html"`) |
-| `controller.stick` | `"dpad" \| "joystick"` | ฝั่งซ้ายของจอยมือถือ: `"dpad"` ส่งปุ่ม `up/down/left/right`, `"joystick"` ส่งแกนต่อเนื่อง `axis` (`x, y` ในช่วง `-1..1`) |
-| `controller.buttons` | `("a" \| "b" \| "x" \| "y")[]` | ปุ่มกดฝั่งขวาของจอยมือถือ (1–4 ปุ่ม; ปุ่ม `START` มีให้บนแถบด้านบนเสมอ) |
+| `controller.stick` | `"dpad" \| "joystick" \| "none"` | ฝั่งซ้ายของจอยมือถือ (`"none"` จะซ่อนคันโยกและขยายปุ่มกดให้อยู่ตรงกลาง เหมาะกับเกม Quiz / Party) |
+| `controller.buttons` | `("a" \| "b" \| "x" \| "y")[]` | ปุ่มกดฝั่งขวา (1–4 ปุ่ม; มีปุ่ม `START` ให้บนแถบด้านบนเสมอ) |
+| `controller.labels` | `Record<"a"\|"b"\|"x"\|"y", string>` | ป้ายกำกับสั้นๆ ใต้ตัวอักษรปุ่ม (ไม่เกิน 12 ตัวอักษร) และเปลี่ยนแบบเรียลไทม์ระหว่างเล่นได้ผ่าน `DSSI.setController` |
 | `sdk` | `1` | เวอร์ชันของ DSSI Game SDK |
 
 ---
 
-## 3. การใช้งาน `DSSI` SDK ในเกม
-
-โหลดสคริปต์ SDK จากเซิร์ฟเวอร์ภายในของทีวี (และอ้างอิง TypeScript types จาก `sdk/dssi-game-sdk.d.ts` ได้หากใช้ TypeScript):
+## 3. เริ่มต้นสร้างเกมใน 30 บรรทัด (`DSSI.createGame`)
 
 ```html
 <script src="/games/_sdk/dssi-game-sdk.js"></script>
 <script>
-  // 1. รับอีเวนต์เมื่อผู้เล่นกด/ปล่อยปุ่ม
-  DSSI.on("press", (e) => {
-    // e = { slot: 1 | 2, button: "up"|"down"|"left"|"right"|"a"|"b"|"x"|"y"|"start", pressed: true }
-    if (e.button === "start") togglePause();
+  DSSI.createGame({
+    bg: "#060810",
+    init(g) {
+      this.x = g.width / 2;
+      this.y = g.height / 2;
+      DSSI.audio.startArp({ bpm: 124 });
+    },
+    update(dt, g) {
+      const v = DSSI.vec(1); // รวม Analog + D-Pad + คีย์บอร์ด + จอย USB/BT
+      this.x = DSSI.math.clamp(this.x + v.x * 320 * dt, 30, g.width - 30);
+      this.y = DSSI.math.clamp(this.y + v.y * 320 * dt, 30, g.height - 30);
+
+      if (DSSI.pressed(1, "a")) {
+        g.fx.burst(this.x, this.y, "#4f9dff", 16);
+        g.stage.shake(6, 0.15);
+        DSSI.sfx.coin();
+        DSSI.haptic.tap(1);
+      }
+    },
+    draw(g) {
+      DSSI.draw.glowCircle(g.ctx, this.x, this.y, 22, "#4f9dff");
+    },
   });
-
-  // 2. หรืออ่านสถานะปุ่มแบบ Polling ใน Game Loop (60fps)
-  function update(dt) {
-    if (DSSI.isDown(1, "up")) player1.y -= 300 * dt;
-    const stick = DSSI.axis(1); // { x: -1..1, y: -1..1 } สำหรับโหมด joystick
-  }
-
-  // 3. อีเวนต์ผู้เล่นเข้า/ออกระหว่างเกม
-  DSSI.on("playerJoin", ({ slot }) => console.log(`P${slot} joined`));
-  DSSI.on("playerLeave", ({ slot }) => console.log(`P${slot} left`));
-
-  // 4. สั่งสั่นจอยมือถือของผู้เล่น (1..600 ms)
-  DSSI.vibrate(1, 80);
-
-  // 5. แสดง/ซ่อนแผ่น QR Code เชิญผู้เล่น (เช่น ในหน้า Pause)
-  DSSI.showJoin(true);
-
-  // 6. แจ้งทีวีว่าโหลดเกมเสร็จพร้อมแสดงผลแล้ว
-  DSSI.ready();
 </script>
 ```
 
-### สรุปเมธอดทั้งหมดของ `window.DSSI`
-
-- `DSSI.ready()` — ซ่อนหน้าจอ Loading ของโฮสต์เมื่อเกมพร้อมเล่น
-- `DSSI.on(event, fn)` / `DSSI.off(event, fn)` — สมัครรับอีเวนต์ `"init"`, `"players"`, `"playerJoin"`, `"playerLeave"`, `"input"`, `"press"`, `"release"`, `"axis"`, `"pause"`, `"resume"`
-- `DSSI.isDown(slot, button)` — คืนค่า `boolean` ว่าผู้เล่น `slot` (`1 | 2`) กำลังกดปุ่มค้างอยู่หรือไม่
-- `DSSI.axis(slot)` — คืนค่า `{ x, y }` (`-1..1`) ของอนาล็อกสติ๊ก
-- `DSSI.players()` / `DSSI.connectedCount()` — รายชื่อสล็อต `{ slot, connected }` และจำนวนผู้เล่นที่เชื่อมต่ออยู่
-- `DSSI.vibrate(slot, ms)` — สั่งสั่นมือถือของผู้เล่น `slot`
-- `DSSI.showJoin(visible)` — เปิด/ปิดหน้าต่าง QR Code สำหรับสแกนเข้าจอย
-- `DSSI.exit()` — ออกจากเกมกลับสู่หน้าเลือกเกม Game Hub
+> สามารถดู TypeScript types ฉบับเต็มได้ที่ [`sdk/dssi-game-sdk.d.ts`](../sdk/dssi-game-sdk.d.ts)
 
 ---
 
-## 4. โหมดพัฒนาเกมบนคอมพิวเตอร์ (Standalone Dev Mode)
+## 4. สรุป API ทั้งหมดของ `window.DSSI`
 
-เมื่อเปิดไฟล์เกมในเบราว์เซอร์ทั่วไปโดยไม่ได้รันผ่าน DSSI Smart TV (`DSSI.hosted === false`) ตัว SDK จะจำลองผู้เล่น 2 คนผ่านคีย์บอร์ดให้อัตโนมัติทันที:
+### 4.1 อินพุตแบบรวมศูนย์ (Phone WS + Keyboard + USB/BT Gamepad)
+- `DSSI.vec(slot, deadzone = 0.16)` → `{ x, y, mag, angle, active }` รวมอินพุตจากคันโยกอนาล็อก, D-Pad, คีย์บอร์ด และจอย USB/Bluetooth อัตโนมัติ
+- `DSSI.isDown(slot, btn)` / `DSSI.pressed(slot, btn)` / `DSSI.released(slot, btn)` / `DSSI.anyPressed(btn)`
+- `DSSI.onMenu(fn)` → รับ `{ slot, action: "up" | "down" | "left" | "right" | "confirm" | "cancel" | "start" }` พร้อมระบบเลื่อนซ้ำเมื่อดันอนาล็อกค้าง
+- `DSSI.on("press" | "release" | "axis" | "playerJoin" | "playerLeave" | "players" | "init", fn)`
+- *(หากใช้ Game Loop เองแทน `createGame` ให้เรียก `DSSI.stepInput(dt)` ต้นเฟรมเพื่อให้ `pressed`/`released`/`onMenu` และจอย USB ทำงาน)*
 
-- **ผู้เล่น P1:** ปุ่มลูกศร `Arrow Keys` + `Enter` (`A`) + `Shift` (`B`) + `Space` (`START`)
-- **ผู้เล่น P2:** `W A S D` + `F` (`A`) + `G` (`B`) + `Tab` (`START`)
+### 4.2 ปรับแต่งจอยมือถือและการสั่น (Phone Gamepad & Haptics)
+- `DSSI.setController(spec, slot = 0)` — เปลี่ยน Layout/ปุ่ม/ป้ายชื่อปุ่มบนมือถือแบบเรียลไทม์ (`slot = 0` คือเปลี่ยนทุกเครื่อง, `1` หรือ `2` คือเฉพาะคน)
+- `DSSI.setPadHud(slot, text, accent?)` — แสดงข้อความสถานะสั้นๆ (สูงสุด 40 ตัวอักษร) และเปลี่ยนสีธีม (`#RRGGBB`) บนแถบด้านบนของจอยมือถือ (SDK ทำ deduplication และ throttle `120ms` ให้อัตโนมัติ เรียกใน `update()` ได้เลย)
+- `DSSI.vibrate(slot, msOrPattern)` — สั่งสั่น `ms` หรือรูปแบบ `[65, 35, 130]` (`slot = 0` สั่นทุกเครื่อง)
+- `DSSI.haptic`: `.tap(slot)`, `.heavy(slot)`, `.explosion(slot)`, `.powerup(slot)`, `.error(slot)`
+
+### 4.3 ระบบบันทึกข้อมูลเกมถาวร (`DSSI.storage`)
+บันทึกข้อมูลเป็น JSON บนดิสก์ฝั่งโฮสต์ (`~/.local/share/smarttv-launcher/game-data/<game-id>.json`, ขนาดสูงสุด 64 KB / 128 คีย์) ไม่ติดข้อจำกัด `localStorage` ของ Sandbox iframe:
+- `DSSI.storage.get(key, fallback?)` / `.set(key, val)` / `.remove(key)` / `.clear()` / `.all()` / `.flush()`
+
+### 4.4 เสียงซินธ์และเพลงประกอบ (`DSSI.sfx` & `DSSI.audio`)
+- `DSSI.sfx`: `.blip()`, `.coin()`, `.laser()`, `.boom()`, `.hit()`, `.jump()`, `.powerup()`, `.countdown(n)`, `.win()`, `.lose()`, `.uiMove()`, `.uiSelect()`, `.uiBack()`, `.tone(freq, dur, wave, gain, slideTo)`
+- `DSSI.audio`: `.setSfxVolume(0..1)`, `.setBgmVolume(0..1)`, `.startArp({ notes, bass, bpm, wave })`, `.setBgmBpm(bpm)`, `.stopBgm()`
+
+### 4.5 คณิตศาสตร์ เอฟเฟกต์ และตัวช่วยวาด (`DSSI.math`, `DSSI.fx`, `DSSI.draw`, `DSSI.createStage`)
+- `DSSI.math`: `clamp`, `lerp`, `damp`, `dist`, `angle`, `angleDiff`, `rand`, `randInt`, `pick`, `chance`, `circleHit`, `rectHit`, `circleRectHit`
+- `DSSI.fx`: `burst(x, y, color, count, speed)`, `ring(x, y, maxR, color, dur)`, `popup(x, y, text, color, dur)`, `update(dt)`, `draw(ctx)`, `create()`
+- `DSSI.draw`: `panel(ctx, x, y, w, h, opts)`, `pill(...)`, `bar(...)`, `glowCircle(...)`, `text(...)`
+- `DSSI.createStage(opts)`: จัดการ Canvas HiDPI 1280×720, `pointer`, `shake(mag, dur)`, `hitStop(ms)`, `flash(color, dur)`
+
+### 4.6 วงจรชีวิตเกม
+- `DSSI.ready()` — ซ่อนหน้าจอ Loading (เรียกให้อัตโนมัติเมื่อใช้ `DSSI.createGame`)
+- `DSSI.showJoin(visible)` — เปิด/ปิดหน้าต่าง QR Code เชิญผู้เล่น
+- `DSSI.exit()` — บันทึก `storage` ที่ค้างอยู่แล้วกลับหน้า Game Hub
 
 ---
 
-## 5. ความปลอดภัยและข้อจำกัดของ Sandbox
+## 5. โหมดพัฒนาบนคอมพิวเตอร์ (Standalone Dev Mode)
 
-- เกมรันอยู่ใน `<iframe sandbox="allow-scripts">` ที่มี Origin แยกขาดจากหน้าหลัก และ**ไม่สามารถเรียก Tauri IPC หรือเข้าถึงระบบไฟล์ของเครื่องได้**
-- ไฟล์เกมเสิร์ฟเฉพาะบน `127.0.0.1` ให้แก่หน้าจอทีวีเท่านั้น ไม่เปิดออกสู่ LAN หรือ Public Tunnel (สมาร์ทโฟนเข้าถึงได้เฉพาะหน้าจอย `/game` และ `/game/ws` ที่มี Session Token เฉพาะรอบการเล่น)
-- ปุ่มระบบ `Esc` (กลับหน้าเลือกเกม) และ `F12` / `Alt+Home` (กลับหน้าหลักทีวี) ทำงานได้เสมอและจะยกเลิก Session Token ของห้องเกมทันทีเมื่อออก
+เมื่อเปิดไฟล์ `games/<id>/index.html` ในเบราว์เซอร์ทั่วไปโดยไม่ได้รันผ่าน DSSI Smart TV (`DSSI.hosted === false`):
+- **ผู้เล่น P1:** `Arrow Keys` + `Enter` / `Z` (`A`) + `Shift` / `X` (`B`) + `C` (`X`) + `V` (`Y`) + `Space` (`START`)
+- **ผู้เล่น P2:** `W A S D` + `F` (`A`) + `G` (`B`) + `H` (`X`) + `J` (`Y`) + `Tab` (`START`)
+- **กด `F2`:** เปิด/ปิด **Dev Inspector** สำหรับดู FPS และจำลองผู้เล่น `P1` / `P2` เข้า-ออกระหว่างทดสอบ

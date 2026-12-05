@@ -1,9 +1,10 @@
 use crate::error::{AppError, AppResult};
 use crate::game::protocol::{GameInputPayload, GamePlayersPayload, GameSessionInfo};
-use crate::game::registry::GameManifest;
+use crate::game::registry::{ControllerSpec, GameManifest};
 use crate::game::{GameBridge, GameHub, GAME_INPUT_EVENT, GAME_PLAYERS_EVENT};
 use crate::launcher::AppLauncher;
 use crate::remote::RemoteServer;
+use serde_json::{Map, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
 /// Emits Game Hub events only to the `main` WebView hosting the game iframe.
@@ -67,6 +68,40 @@ pub fn end_game_session(app: AppHandle) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub fn game_pad_vibrate(app: AppHandle, slot: u8, ms: u16) -> AppResult<()> {
-    hub(&app)?.vibrate(slot, ms)
+pub fn game_pad_vibrate(
+    app: AppHandle,
+    slot: u8,
+    ms: Option<u16>,
+    pattern: Option<Vec<u16>>,
+) -> AppResult<()> {
+    let h = hub(&app)?;
+    if let Some(pat) = pattern {
+        h.vibrate_pattern(slot, pat)
+    } else {
+        h.vibrate(slot, ms.unwrap_or(60))
+    }
+}
+
+#[tauri::command]
+pub fn game_save_data(app: AppHandle, data: Map<String, Value>) -> AppResult<()> {
+    hub(&app)?.save_active_data(data)
+}
+
+#[tauri::command]
+pub fn game_set_controller(
+    app: AppHandle,
+    slot: u8,
+    controller: ControllerSpec,
+) -> AppResult<()> {
+    hub(&app)?.set_controller(slot, controller)
+}
+
+#[tauri::command]
+pub fn game_set_pad_hud(
+    app: AppHandle,
+    slot: u8,
+    text: String,
+    accent: Option<String>,
+) -> AppResult<()> {
+    hub(&app)?.set_pad_hud(slot, text, accent)
 }

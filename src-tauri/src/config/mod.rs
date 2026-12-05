@@ -137,6 +137,16 @@ pub const GAME_PAD_MAX_BUTTON_EVENTS_PER_SEC: usize = 60;
 pub const GAME_PAD_MAX_AXIS_EVENTS_PER_SEC: usize = 90;
 /// Maximum vibration duration requested by a game (ms).
 pub const GAME_PAD_MAX_VIBRATE_MS: u16 = 600;
+/// Maximum number of steps in a single vibration pattern.
+pub const MAX_VIBRATE_PATTERN_STEPS: usize = 8;
+/// Maximum length of a per-button label on the phone gamepad.
+pub const MAX_PAD_LABEL_LEN: usize = 12;
+/// Maximum length of the live HUD status text on the phone gamepad.
+pub const MAX_PAD_HUD_TEXT_LEN: usize = 40;
+/// Maximum serialized byte size of per-game persistent save data.
+pub const MAX_GAME_SAVE_BYTES: usize = 64 * 1024;
+/// Maximum top-level key count in per-game persistent save data.
+pub const MAX_GAME_SAVE_KEYS: usize = 128;
 
 /// Validated runtime configuration loaded from `DSSI_*` environment variables.
 #[derive(Debug, Clone, PartialEq, Eq)]

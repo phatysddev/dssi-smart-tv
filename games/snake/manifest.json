@@ -1,13 +1,17 @@
 {
   "id": "snake",
-  "name": "Cyber Snake",
-  "description": "เจ้างูไซเบอร์เก็บพลังงาน เล่นคนเดียวทำสถิติ หรือดวล 2 คนในสนามเดียว",
+  "name": "Cyber Snake Royale",
+  "description": "สมรภูมิเจ้างู 360° พุ่งทะลุร่าง วางทุ่นระเบิด ไอเทมธาตุ และวงบีบ Sudden Death",
   "minPlayers": 1,
   "maxPlayers": 2,
   "entry": "index.html",
   "controller": {
-    "stick": "dpad",
-    "buttons": ["a", "b"]
+    "stick": "joystick",
+    "buttons": ["a", "b"],
+    "labels": {
+      "a": "BOOST",
+      "b": "BOMB"
+    }
   },
   "sdk": 1
 }

@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DSSI Game Template</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #060810; }
+  </style>
+</head>
+<body>
+  <script src="/games/_sdk/dssi-game-sdk.js"></script>
+  <script>
+    (function () {
+      "use strict";
+
+      // 1-2 Player Star-Catcher starter built on DSSI.createGame (~80 lines)
+      var players = [
+        { slot: 1, x: 420, y: 360, r: 22, color: "#4f9dff", score: 0, dashCd: 0 },
+        { slot: 2, x: 860, y: 360, r: 22, color: "#ff5f6d", score: 0, dashCd: 0 }
+      ];
+      var star = { x: 640, y: 240, r: 14 };
+      var best = 0;
+
+      function moveStar(g) {
+        star.x = DSSI.math.rand(90, g.width - 90);
+        star.y = DSSI.math.rand(110, g.height - 90);
+      }
+
+      DSSI.createGame({
+        init: function (g) {
+          best = Number(DSSI.storage.get("best", 0)) || 0;
+          DSSI.on("init", function () {
+            best = Number(DSSI.storage.get("best", 0)) || 0;
+          });
+          DSSI.audio.startArp({ bpm: 124 });
+          moveStar(g);
+        },
+
+        onPause: function (paused) {
+          if (paused) DSSI.audio.stopBgm();
+          else DSSI.audio.startArp({ bpm: 124 });
+        },
+
+        update: function (dt, g) {
+          for (var i = 0; i < players.length; i++) {
+            var p = players[i];
+            if (p.slot === 2 && !DSSI.players().some(function (pl) { return pl.slot === 2 && pl.connected; })) {
+              continue;
+            }
+            if (p.dashCd > 0) p.dashCd = Math.max(0, p.dashCd - dt);
+
+            var v = DSSI.vec(p.slot);
+            var speed = DSSI.isDown(p.slot, "a") ? 460 : 280;
+            p.x = DSSI.math.clamp(p.x + v.x * speed * dt, p.r + 24, g.width - p.r - 24);
+            p.y = DSSI.math.clamp(p.y + v.y * speed * dt, p.r + 74, g.height - p.r - 24);
+
+            if (DSSI.pressed(p.slot, "b") && p.dashCd <= 0) {
+              p.dashCd = 1.5;
+              g.fx.ring(p.x, p.y, 120, p.color);
+              DSSI.sfx.laser();
+              DSSI.haptic.tap(p.slot);
+            }
+
+            if (DSSI.math.circleHit(p.x, p.y, p.r, star.x, star.y, star.r)) {
+              p.score += 10;
+              if (p.score > best) {
+                best = p.score;
+                DSSI.storage.set("best", best);
+              }
+              g.fx.burst(star.x, star.y, "#ffd60a", 18, 260);
+              g.fx.popup(star.x, star.y - 12, "+10", p.color);
+              g.stage.shake(5, 0.14);
+              DSSI.sfx.coin();
+              DSSI.haptic.powerup(p.slot);
+              DSSI.setPadHud(p.slot, "SCORE " + p.score, p.color);
+              moveStar(g);
+            }
+          }
+        },
+
+        draw: function (g) {
+          var ctx = g.ctx;
+          DSSI.draw.glowCircle(ctx, star.x, star.y, star.r, "#ffd60a", 20);
+          for (var i = 0; i < players.length; i++) {
+            var p = players[i];
+            if (p.slot === 2 && !DSSI.players().some(function (pl) { return pl.slot === 2 && pl.connected; })) {
+              continue;
+            }
+            DSSI.draw.glowCircle(ctx, p.x, p.y, p.r, p.color, 18);
+            DSSI.draw.text(ctx, "P" + p.slot + ": " + p.score, p.x, p.y - 32, { align: "center", font: "700 15px Inter, sans-serif" });
+          }
+          DSSI.draw.text(ctx, "BEST: " + best, g.width / 2, 42, { align: "center", font: "800 22px Inter, sans-serif", color: "#ffd60a" });
+          DSSI.draw.text(ctx, "จอยซ้าย: เดิน  •  A: เร่ง  •  B: คลื่นแสง  •  START: หยุด/ตั้งค่า", g.width / 2, g.height - 18, { align: "center", font: "500 14px Inter, 'Noto Sans Thai', sans-serif", color: "rgba(255,255,255,0.48)" });
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

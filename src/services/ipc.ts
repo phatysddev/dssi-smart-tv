@@ -6,6 +6,7 @@ import type {
   AppStateChangedPayload,
   AudioStatus,
   BluetoothStatus,
+  GameControllerSpec,
   GameInputPayload,
   GameManifest,
   GamePlayersPayload,
@@ -268,9 +269,45 @@ export async function endGameSession(): Promise<void> {
   await invoke<void>("end_game_session");
 }
 
-export async function gamePadVibrate(slot: number, ms: number): Promise<void> {
+export async function gamePadVibrate(
+  slot: number,
+  msOrPattern: number | number[],
+): Promise<void> {
   if (!isTauriRuntime()) return;
-  await invoke<void>("game_pad_vibrate", { slot, ms: Math.max(1, Math.min(600, Math.round(ms))) });
+  if (Array.isArray(msOrPattern)) {
+    const pattern = msOrPattern
+      .slice(0, 8)
+      .map((n) => Math.max(1, Math.min(600, Math.round(n))));
+    if (pattern.length === 0) return;
+    await invoke<void>("game_pad_vibrate", { slot, pattern });
+    return;
+  }
+  await invoke<void>("game_pad_vibrate", {
+    slot,
+    ms: Math.max(1, Math.min(600, Math.round(msOrPattern))),
+  });
+}
+
+export async function gameSaveData(data: Record<string, unknown>): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>("game_save_data", { data });
+}
+
+export async function gameSetController(
+  slot: number,
+  controller: GameControllerSpec,
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>("game_set_controller", { slot, controller });
+}
+
+export async function gameSetPadHud(
+  slot: number,
+  text: string,
+  accent?: string | null,
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>("game_set_pad_hud", { slot, text, accent: accent ?? null });
 }
 
 export async function onGameInput(handler: (payload: GameInputPayload) => void): Promise<UnlistenFn> {

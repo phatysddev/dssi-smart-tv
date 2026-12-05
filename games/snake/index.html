@@ -3,15 +3,15 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Cyber Snake — DSSI Game</title>
+  <title>Cyber Snake Royale — DSSI Game</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
     html, body {
       width: 100%; height: 100%; overflow: hidden;
-      background: #07090d; color: #f4f4f6;
+      background: #060810; color: #f4f4f6;
       font-family: -apple-system, BlinkMacSystemFont, "Inter", "Noto Sans Thai", system-ui, sans-serif;
     }
-    canvas { width: 100vw; height: 100vh; display: block; }
+    canvas { width: 100vw; height: 100vh; display: block; cursor: pointer; }
   </style>
 </head>
 <body>
@@ -20,12 +20,53 @@
   <script>
     (function () {
       "use strict";
+
       var canvas = document.getElementById("c");
       var ctx = canvas.getContext("2d");
       var W = 1280, H = 720;
-      var COLS = 36, ROWS = 20, CELL = 30;
-      var OX = (W - COLS * CELL) / 2;
-      var OY = 82;
+      var CX = 640, CY = 386;
+      var RX0 = 585, RY0 = 296;
+      var RX_MIN = 225, RY_MIN = 132;
+      var SEG_SPACING = 9;
+      var PATH_STEP = 3;
+
+      var SKINS = [
+        { id: "azure",   name: "Azure Cyber",  color: "#4f9dff", accent: "#a8dcff", pattern: "stripes" },
+        { id: "crimson", name: "Crimson Fang", color: "#ff5f6d", accent: "#ffb8c0", pattern: "rings" },
+        { id: "solar",   name: "Solar Volt",   color: "#ffd60a", accent: "#fff4a8", pattern: "core" },
+        { id: "jade",    name: "Jade Viper",   color: "#30d158", accent: "#a9f7bd", pattern: "stripes" },
+        { id: "phantom", name: "Phantom Void", color: "#bf5af2", accent: "#ecc2ff", pattern: "rings" },
+        { id: "sakura",  name: "Sakura Neon",  color: "#ff6bcb", accent: "#ffd4f0", pattern: "solid" }
+      ];
+
+      var MODES = [
+        {
+          id: "royale",
+          name: "Battle Royale",
+          desc: "เกิดใหม่ได้ช่วงแรก แล้วบีบวงเข้า Sudden Death ห้ามตาย"
+        },
+        {
+          id: "rush",
+          name: "Score Rush",
+          desc: "เกิดใหม่ได้ตลอดจนหมดเวลา ไอเทมธาตุออกถี่ 2 เท่า วัดแต้มรวม"
+        },
+        {
+          id: "duel",
+          name: "Duel 1v1 (Best of 3)",
+          desc: "ดวลตัวต่อตัวไร้บอทกวนใจ ชนะ 2 ใน 3 ยกคว้าแชมป์"
+        }
+      ];
+
+      var RELIC_TYPES = [
+        { kind: "bolt",   color: "#ffd60a", label: "สายฟ้า",   desc: "เร่งสปีดฟรีไม่เสียปล้อง + เลี้ยวไวขึ้น 25% (6 วิ)" },
+        { kind: "shield", color: "#32d74b", label: "เกราะ",    desc: "ป้องกันการชนหรือทุ่นระเบิดร้ายแรงได้ 1 ครั้ง (8 วิ)" },
+        { kind: "magnet", color: "#bf5af2", label: "แม่เหล็ก", desc: "ดูดลูกแก้วพลังงานรอบตัวระยะ 180px อัตโนมัติ (7 วิ)" },
+        { kind: "frost",  color: "#5ac8fa", label: "เยือกแข็ง", desc: "ปล่อยคลื่นแช่แข็งศัตรูรอบตัวให้ช้าลง 42% (3.5 วิ)" }
+      ];
+
+      var BOT_NAMES = ["Viper", "Nova", "Volt", "Fang", "Blaze", "Krait"];
+      var DIFF_LABELS = ["ง่าย", "ปกติ", "โหด"];
+      var DIFF_INTERVALS = [0.16, 0.09, 0.045];
 
       function resize() {
         var dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -36,36 +77,169 @@
       window.addEventListener("resize", resize);
       resize();
 
+      // ---- Safe Persistence (never throws in opaque-origin sandboxed iframe) ----
+      var STORAGE_KEY = "dssi_cyber_snake_v1";
+      var DEFAULT_SETTINGS = {
+        sfxVol: 75,
+        bgmVol: 50,
+        vibrate: true,
+        botDiff: 1,
+        botCount: 4,
+        roundSecs: 90,
+        vfxHigh: true
+      };
+      var DEFAULT_CAREER = {
+        bestScore: 0,
+        matchesPlayed: 0,
+        p1Wins: 0,
+        p2Wins: 0,
+        totalKills: 0
+      };
+      var memStore = {
+        settings: Object.assign({}, DEFAULT_SETTINGS),
+        career: Object.assign({}, DEFAULT_CAREER),
+        p1SkinIdx: 0,
+        p2SkinIdx: 1,
+        modeIdx: 0
+      };
+
+      function applySavedState(parsed) {
+        if (!parsed || typeof parsed !== "object") return;
+        if (parsed.settings) memStore.settings = Object.assign({}, DEFAULT_SETTINGS, parsed.settings);
+        if (parsed.career) memStore.career = Object.assign({}, DEFAULT_CAREER, parsed.career);
+        if (typeof parsed.p1SkinIdx === "number") memStore.p1SkinIdx = clampInt(parsed.p1SkinIdx, 0, SKINS.length - 1);
+        if (typeof parsed.p2SkinIdx === "number") memStore.p2SkinIdx = clampInt(parsed.p2SkinIdx, 0, SKINS.length - 1);
+        if (typeof parsed.modeIdx === "number") memStore.modeIdx = clampInt(parsed.modeIdx, 0, MODES.length - 1);
+      }
+
+      function loadData() {
+        applySavedState({
+          settings: DSSI.storage.get("settings"),
+          career: DSSI.storage.get("career"),
+          p1SkinIdx: DSSI.storage.get("p1SkinIdx"),
+          p2SkinIdx: DSSI.storage.get("p2SkinIdx"),
+          modeIdx: DSSI.storage.get("modeIdx")
+        });
+      }
+
+      function saveData() {
+        DSSI.storage.set("settings", memStore.settings);
+        DSSI.storage.set("career", memStore.career);
+        DSSI.storage.set("p1SkinIdx", memStore.p1SkinIdx);
+        DSSI.storage.set("p2SkinIdx", memStore.p2SkinIdx);
+        DSSI.storage.set("modeIdx", memStore.modeIdx);
+      }
+
+      DSSI.on("init", function () {
+        loadData();
+      });
+
+      loadData();
+
+      // ---- Procedural WebAudio Synth & Synthwave BGM ----
       var audioCtx = null;
-      function beep(freq, dur, type, gain) {
+      function ensureAudio() {
         try {
           if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
           if (audioCtx.state === "suspended") audioCtx.resume();
-          var osc = audioCtx.createOscillator();
-          var g = audioCtx.createGain();
+          return audioCtx;
+        } catch (e) {
+          return null;
+        }
+      }
+
+      function tone(freq, dur, type, gain, slideTo, isBgm) {
+        try {
+          var vol = (isBgm ? memStore.settings.bgmVol : memStore.settings.sfxVol) / 100;
+          if (vol <= 0 && freq > 0) return;
+          var ac = ensureAudio();
+          if (!ac) return;
+          var now = ac.currentTime;
+          var osc = ac.createOscillator();
+          var g = ac.createGain();
           osc.type = type || "triangle";
-          osc.frequency.value = freq;
-          g.gain.setValueAtTime(gain || 0.07, audioCtx.currentTime);
-          g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur);
+          osc.frequency.setValueAtTime(Math.max(40, freq), now);
+          if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(40, slideTo), now + dur);
+          var finalGain = Math.max(0.0001, (gain || 0.06) * vol);
+          g.gain.setValueAtTime(finalGain, now);
+          g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
           osc.connect(g);
-          g.connect(audioCtx.destination);
-          osc.start();
-          osc.stop(audioCtx.currentTime + dur);
+          g.connect(ac.destination);
+          osc.start(now);
+          osc.stop(now + dur);
         } catch (e) {}
       }
 
-      var DIRS = {
-        up: { x: 0, y: -1 },
-        down: { x: 0, y: 1 },
-        left: { x: -1, y: 0 },
-        right: { x: 1, y: 0 }
-      };
+      function uiSound(kind) {
+        if (kind === "move") tone(420, 0.045, "triangle", 0.04, 520);
+        else if (kind === "confirm") tone(560, 0.09, "triangle", 0.065, 840);
+        else if (kind === "back") tone(440, 0.09, "sine", 0.055, 260);
+        else if (kind === "toggle") tone(660, 0.06, "sine", 0.055, 760);
+      }
 
-      var bestSolo = 0;
+      // Synthwave step sequencer
+      var BASS_NOTES = [110, 110, 130.81, 110, 146.83, 146.83, 130.81, 98];
+      var ARP_NOTES  = [440, 523.25, 659.25, 523.25, 587.33, 659.25, 783.99, 659.25];
+      var bgmTimer = 0;
+      var bgmStep = 0;
+
+      function updateBgm(dt, activePlay, isFast) {
+        if (!activePlay || memStore.settings.bgmVol <= 0) return;
+        var bpm = isFast ? 146 : 122;
+        var stepDur = 60 / bpm / 2; // eighth notes
+        bgmTimer += dt;
+        if (bgmTimer >= stepDur) {
+          bgmTimer -= stepDur;
+          var idx = bgmStep % BASS_NOTES.length;
+          tone(BASS_NOTES[idx], stepDur * 0.85, "sawtooth", 0.028, null, true);
+          if (bgmStep % 2 === 1) {
+            tone(ARP_NOTES[idx], stepDur * 0.6, "triangle", 0.018, null, true);
+          }
+          bgmStep++;
+        }
+      }
+
+      // ---- App & Match State ----
+      var screen = "title"; // title | loadout | howto | settings | playing | results
+      var settingsReturnScreen = "title";
+      var joinOverlayOpen = false;
+      var titleIdx = 0;
+      var loadoutRow = 0;
+      var settingsIdx = 0;
+      var pauseIdx = 0;
+      var resultsIdx = 0;
+
+      var timeLeft = 90;
+      var roundDuration = 90;
+      var arenaRx = RX0, arenaRy = RY0;
+      var suddenDeath = false;
       var paused = false;
-      var overText = "";
+      var countdownTimer = 0;
+      var lastBeepSecond = 0;
+      var duelRound = 1;
+      var duelWins = { 1: 0, 2: 0 };
+      var duelIntermission = 0;
+      var duelBanner = "";
+      var newHighScore = false;
+      var winnerInfo = null;
+
       var snakes = [];
-      var foods = [];
+      var orbs = [];
+      var relics = [];
+      var bombs = [];
+      var sparks = [];
+      var waves = [];
+      var popups = [];
+      var killFeed = [];
+      var relicSpawnTimer = 3.5;
+      var shakeTime = 0, shakeMag = 0;
+      var announceText = "", announceTimer = 0;
+      var uiHits = []; // clickable canvas regions updated on draw
+
+      function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+      function clampInt(v, lo, hi) { return Math.max(lo, Math.min(hi, v | 0)); }
+      function normAngle(a) { return Math.atan2(Math.sin(a), Math.cos(a)); }
+      function randRange(lo, hi) { return lo + Math.random() * (hi - lo); }
 
       function isP2Connected() {
         var ps = DSSI.players();
@@ -75,289 +249,2010 @@
         return false;
       }
 
-      function makeSnake(slot, x, y, dx, dy, color) {
-        return {
-          slot: slot,
-          color: color,
-          alive: true,
-          score: 0,
-          dir: { x: dx, y: dy },
-          queue: [],
-          stepTimer: 0,
-          body: [
-            { x: x, y: y },
-            { x: x - dx, y: y - dy },
-            { x: x - dx * 2, y: y - dy * 2 },
-            { x: x - dx * 3, y: y - dy * 3 }
-          ]
-        };
-      }
-
-      function occupied(x, y) {
-        for (var i = 0; i < snakes.length; i++) {
-          var b = snakes[i].body;
-          for (var j = 0; j < b.length; j++) {
-            if (b[j].x === x && b[j].y === y) return true;
-          }
-        }
-        for (var k = 0; k < foods.length; k++) {
-          if (foods[k].x === x && foods[k].y === y) return true;
+      function isP1Connected() {
+        var ps = DSSI.players();
+        for (var i = 0; i < ps.length; i++) {
+          if (ps[i].slot === 1 && ps[i].connected) return true;
         }
         return false;
       }
 
-      function spawnFood(bonus) {
-        for (var tries = 0; tries < 200; tries++) {
-          var x = Math.floor(Math.random() * COLS);
-          var y = Math.floor(Math.random() * ROWS);
-          if (!occupied(x, y)) {
-            foods.push({ x: x, y: y, bonus: !!bonus });
-            return;
+      function vibratePad(slot, ms) {
+        if (!memStore.settings.vibrate) return;
+        if (slot === 1 || slot === 2) DSSI.vibrate(slot, ms);
+      }
+
+      function addBanner(text, dur) {
+        announceText = text;
+        announceTimer = dur || 2.2;
+      }
+
+      function addFeed(text, color) {
+        killFeed.unshift({ text: text, color: color || "#f4f4f6", life: 3.6 });
+        if (killFeed.length > 3) killFeed.length = 3;
+      }
+
+      function addPopup(x, y, text, color) {
+        popups.push({ x: x, y: y, text: text, color: color || "#ffffff", life: 0.95, maxLife: 0.95 });
+        if (popups.length > 24) popups.shift();
+      }
+
+      function addShake(mag, dur) {
+        if (!memStore.settings.vfxHigh) return;
+        if (mag > shakeMag || shakeTime <= 0) {
+          shakeMag = mag;
+          shakeTime = dur;
+        }
+      }
+
+      function addWave(x, y, maxR, color) {
+        waves.push({ x: x, y: y, r: 8, maxR: maxR, color: color, life: 0.42, maxLife: 0.42 });
+      }
+
+      function spawnSparks(x, y, color, count, speedScale) {
+        var scale = speedScale || 1;
+        for (var i = 0; i < count; i++) {
+          var a = Math.random() * Math.PI * 2;
+          var sp = (75 + Math.random() * 240) * scale;
+          sparks.push({
+            x: x, y: y,
+            vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+            r: 2 + Math.random() * 2.8,
+            life: 0.35 + Math.random() * 0.25,
+            maxLife: 0.6,
+            color: color
+          });
+        }
+      }
+
+      function ellipseNorm(x, y, rx, ry) {
+        var dx = (x - CX) / rx;
+        var dy = (y - CY) / ry;
+        return dx * dx + dy * dy;
+      }
+
+      function randomPointInArena(marginFactor) {
+        var mf = marginFactor || 0.82;
+        var a = Math.random() * Math.PI * 2;
+        var d = Math.sqrt(Math.random()) * mf;
+        return {
+          x: CX + Math.cos(a) * arenaRx * d,
+          y: CY + Math.sin(a) * arenaRy * d
+        };
+      }
+
+      function makeSnake(id, slot, isBot, name, skin, spawnIdx, totalCount) {
+        var a = (spawnIdx / totalCount) * Math.PI * 2 - Math.PI / 2;
+        var sx = CX + Math.cos(a) * arenaRx * 0.54;
+        var sy = CY + Math.sin(a) * arenaRy * 0.54;
+        var dirAngle = normAngle(a + Math.PI * 0.72);
+        var s = {
+          id: id,
+          slot: slot,
+          isBot: isBot,
+          name: name,
+          skin: skin,
+          color: skin.color,
+          accent: skin.accent,
+          pattern: skin.pattern,
+          alive: true,
+          respawnTimer: 0,
+          x: sx,
+          y: sy,
+          angle: dirAngle,
+          length: 12,
+          maxLen: 12,
+          score: 0,
+          kills: 0,
+          relicsPicked: 0,
+          r: 10.5,
+          path: [],
+          segs: [],
+          boosting: false,
+          boostDrainTimer: 0,
+          skillCd: 0,
+          phaseTime: 0,
+          shieldTime: 2.2,
+          lightningTime: 0,
+          magnetTime: 0,
+          frostTime: 0,
+          stormTick: 0,
+          aiTimer: 0,
+          aiTargetAngle: dirAngle,
+          aiBoost: false
+        };
+        initSnakePath(s);
+        return s;
+      }
+
+      function initSnakePath(s) {
+        s.path = [];
+        var pts = Math.ceil((s.length * SEG_SPACING) / PATH_STEP) + 12;
+        var bx = Math.cos(s.angle), by = Math.sin(s.angle);
+        for (var i = 0; i < pts; i++) {
+          s.path.push({ x: s.x - bx * i * PATH_STEP, y: s.y - by * i * PATH_STEP });
+        }
+        rebuildSegments(s);
+      }
+
+      function respawnSnake(s) {
+        var pt = randomPointInArena(0.55);
+        s.x = pt.x;
+        s.y = pt.y;
+        s.angle = Math.atan2(CY - pt.y, CX - pt.x) + randRange(-0.5, 0.5);
+        s.alive = true;
+        s.length = 12;
+        s.score = Math.floor(s.score * 0.6);
+        s.phaseTime = 0;
+        s.shieldTime = 2.0;
+        s.lightningTime = 0;
+        s.magnetTime = 0;
+        s.frostTime = 0;
+        s.stormTick = 0;
+        s.skillCd = 0;
+        s.boosting = false;
+        initSnakePath(s);
+        addWave(s.x, s.y, 48, s.color);
+      }
+
+      function snakeTotalScore(s) {
+        return s.kills * 20 + Math.floor(s.maxLen) + Math.floor(s.score * 0.5);
+      }
+
+      function rebuildSegments(s) {
+        if (s.length > s.maxLen) s.maxLen = s.length;
+        s.r = Math.min(15, 9.5 + s.length * 0.08);
+        var segs = [{ x: s.x, y: s.y }];
+        var needed = Math.max(4, Math.floor(s.length));
+        var distAcc = 0;
+        var nextDist = SEG_SPACING;
+        for (var i = 1; i < s.path.length && segs.length < needed; i++) {
+          var p0 = s.path[i - 1], p1 = s.path[i];
+          var dx = p1.x - p0.x, dy = p1.y - p0.y;
+          var segLen = Math.hypot(dx, dy);
+          if (segLen < 0.001) continue;
+          while (distAcc + segLen >= nextDist && segs.length < needed) {
+            var t = (nextDist - distAcc) / segLen;
+            segs.push({ x: p0.x + dx * t, y: p0.y + dy * t });
+            nextDist += SEG_SPACING;
+          }
+          distAcc += segLen;
+        }
+        s.segs = segs;
+      }
+
+      function spawnOrb(x, y, value, color) {
+        orbs.push({
+          x: x, y: y,
+          value: value || 1,
+          color: color || ("hsl(" + Math.floor(Math.random() * 360) + ", 85%, 64%)"),
+          phase: Math.random() * Math.PI * 2
+        });
+      }
+
+      function spawnAmbientOrbs() {
+        var cap = MODES[memStore.modeIdx].id === "duel" ? 26 : 42;
+        while (orbs.length < cap) {
+          var pt = randomPointInArena(0.86);
+          spawnOrb(pt.x, pt.y, 1, null);
+        }
+      }
+
+      function spawnRelic() {
+        var maxR = MODES[memStore.modeIdx].id === "rush" ? 6 : 4;
+        if (relics.length >= maxR) return;
+        var pt = randomPointInArena(0.72);
+        var spec = RELIC_TYPES[Math.floor(Math.random() * RELIC_TYPES.length)];
+        relics.push({
+          x: pt.x, y: pt.y,
+          kind: spec.kind, color: spec.color, label: spec.label,
+          phase: Math.random() * Math.PI * 2
+        });
+      }
+
+      function buildRoster(attractOnly) {
+        var mode = MODES[memStore.modeIdx].id;
+        var p2Human = !attractOnly && isP2Connected();
+        var s1Skin = SKINS[memStore.p1SkinIdx] || SKINS[0];
+        var s2Skin = SKINS[memStore.p2SkinIdx] || SKINS[1];
+
+        if (attractOnly) {
+          var list = [];
+          for (var a = 0; a < 5; a++) {
+            list.push(makeSnake(a + 1, 0, true, BOT_NAMES[a % BOT_NAMES.length], SKINS[a % SKINS.length], a, 5));
+          }
+          return list;
+        }
+
+        if (mode === "duel") {
+          return [
+            makeSnake(1, 1, false, "P1", s1Skin, 0, 2),
+            makeSnake(2, p2Human ? 2 : 0, !p2Human, p2Human ? "P2" : "Champion", s2Skin, 1, 2)
+          ];
+        }
+
+        var extraBots = memStore.settings.botCount;
+        var total = 2 + Math.max(0, extraBots - (p2Human ? 0 : 1));
+        if (total < 2) total = 2;
+        var roster = [
+          makeSnake(1, 1, false, "P1", s1Skin, 0, total),
+          makeSnake(2, p2Human ? 2 : 0, !p2Human, p2Human ? "P2" : "Fang", s2Skin, 1, total)
+        ];
+        var usedSkins = {};
+        usedSkins[memStore.p1SkinIdx] = true;
+        usedSkins[memStore.p2SkinIdx] = true;
+        var skinCursor = 0;
+        for (var i = 2; i < total; i++) {
+          while (usedSkins[skinCursor] && skinCursor < SKINS.length - 1) skinCursor++;
+          var sk = SKINS[skinCursor % SKINS.length];
+          usedSkins[skinCursor] = true;
+          skinCursor++;
+          roster.push(makeSnake(i + 1, 0, true, BOT_NAMES[(i - 2) % BOT_NAMES.length], sk, i, total));
+        }
+        return roster;
+      }
+
+      function initArenaEntities(attractOnly) {
+        var mode = MODES[memStore.modeIdx].id;
+        roundDuration = attractOnly ? 90 : (mode === "duel" ? 45 : memStore.settings.roundSecs);
+        timeLeft = roundDuration;
+        arenaRx = RX0;
+        arenaRy = RY0;
+        suddenDeath = (mode === "duel" && !attractOnly);
+        orbs = [];
+        relics = [];
+        bombs = [];
+        sparks = [];
+        waves = [];
+        popups = [];
+        killFeed = [];
+        relicSpawnTimer = mode === "rush" ? 1.8 : 3.2;
+        shakeTime = 0;
+        snakes = buildRoster(attractOnly);
+        spawnAmbientOrbs();
+        spawnRelic();
+        if (mode === "rush") spawnRelic();
+      }
+
+      function startAttract() {
+        initArenaEntities(true);
+      }
+
+      function startMatch() {
+        duelRound = 1;
+        duelWins = { 1: 0, 2: 0 };
+        duelIntermission = 0;
+        duelBanner = "";
+        paused = false;
+        newHighScore = false;
+        winnerInfo = null;
+        pauseIdx = 0;
+        initArenaEntities(false);
+        screen = "playing";
+        countdownTimer = 3.0;
+        lastBeepSecond = 4;
+        var mode = MODES[memStore.modeIdx];
+        addBanner(mode.id === "duel" ? "ยกที่ 1 — ดวลตัวต่อตัว!" : mode.name, 2.2);
+      }
+
+      function startNextDuelRound() {
+        duelRound += 1;
+        duelIntermission = 0;
+        initArenaEntities(false);
+        countdownTimer = 2.2;
+        lastBeepSecond = 3;
+        addBanner("ยกที่ " + duelRound + " — P1 " + duelWins[1] + " : " + duelWins[2] + " " + snakes[1].name, 2.2);
+      }
+
+      function finishMatch(champ) {
+        winnerInfo = champ;
+        screen = "results";
+        resultsIdx = 0;
+        memStore.career.matchesPlayed += 1;
+        for (var i = 0; i < snakes.length; i++) {
+          if (!snakes[i].isBot) {
+            memStore.career.totalKills += snakes[i].kills;
+            var sc = snakeTotalScore(snakes[i]);
+            if (sc > memStore.career.bestScore) {
+              memStore.career.bestScore = sc;
+              newHighScore = true;
+            }
+          }
+        }
+        if (champ && !champ.isBot) {
+          if (champ.slot === 1) memStore.career.p1Wins += 1;
+          if (champ.slot === 2) memStore.career.p2Wins += 1;
+        }
+        saveData();
+        tone(520, 0.25, "triangle", 0.08, 780);
+      }
+
+      // ---- Combat & Skills ----
+      function dropSegmentsAsOrbs(s, count) {
+        var start = Math.max(1, s.segs.length - count);
+        for (var i = start; i < s.segs.length; i += 2) {
+          var seg = s.segs[i];
+          spawnOrb(seg.x + randRange(-8, 8), seg.y + randRange(-8, 8), 2, s.color);
+        }
+      }
+
+      function killSnake(victim, killer, reason) {
+        if (!victim.alive) return;
+        victim.alive = false;
+        var allowRespawn = screen === "title" || (!suddenDeath && MODES[memStore.modeIdx].id !== "duel");
+        victim.respawnTimer = allowRespawn ? 2.5 : 999;
+        for (var i = 0; i < victim.segs.length; i += 2) {
+          var seg = victim.segs[i];
+          spawnOrb(seg.x + randRange(-10, 10), seg.y + randRange(-10, 10), 2, victim.color);
+        }
+        spawnSparks(victim.x, victim.y, victim.color, 24, 1.2);
+        addWave(victim.x, victim.y, 68, victim.color);
+        if (screen === "playing") {
+          addShake(7, 0.24);
+          tone(170, 0.28, "sawtooth", 0.09, 55);
+          vibratePad(victim.slot, 180);
+        }
+
+        if (killer && killer.id !== victim.id) {
+          killer.kills += 1;
+          if (screen === "playing") {
+            vibratePad(killer.slot, 90);
+            addPopup(victim.x, victim.y - 16, "+20 KO!", killer.color);
+            addFeed(killer.name + " สอย " + victim.name + "!", killer.color);
+          }
+        } else if (screen === "playing") {
+          addFeed(victim.name + " โดน" + (reason || "พายุพลาสมา"), "#ff453a");
+        }
+      }
+
+      function triggerSkillB(s) {
+        if (!s || !s.alive || s.skillCd > 0) return;
+        if (screen === "playing" && (paused || countdownTimer > 0 || duelIntermission > 0)) return;
+        s.skillCd = 3.2;
+        s.phaseTime = 0.6;
+        var tail = s.segs[s.segs.length - 1] || { x: s.x, y: s.y };
+        bombs.push({
+          x: tail.x,
+          y: tail.y,
+          ownerId: s.id,
+          ownerSlot: s.slot,
+          ownerName: s.name,
+          color: s.color,
+          armTimer: 0.45,
+          life: 6.5
+        });
+        spawnSparks(s.x, s.y, "#7df9ff", 10, 0.9);
+        addWave(s.x, s.y, 38, "#7df9ff");
+        if (screen === "playing") {
+          tone(540, 0.14, "triangle", 0.07, 880);
+          vibratePad(s.slot, 45);
+        }
+      }
+
+      function explodeBomb(bomb) {
+        var BLAST_R = 78;
+        spawnSparks(bomb.x, bomb.y, bomb.color, 22, 1.3);
+        spawnSparks(bomb.x, bomb.y, "#ffd60a", 10, 1.0);
+        addWave(bomb.x, bomb.y, BLAST_R, "#ff9f0a");
+        if (screen === "playing") {
+          addShake(9, 0.28);
+          tone(140, 0.3, "sawtooth", 0.1, 45);
+        }
+
+        var owner = null;
+        for (var k = 0; k < snakes.length; k++) {
+          if (snakes[k].id === bomb.ownerId) { owner = snakes[k]; break; }
+        }
+
+        for (var i = 0; i < snakes.length; i++) {
+          var s = snakes[i];
+          if (!s.alive || s.phaseTime > 0) continue;
+          var hit = false;
+          for (var j = 0; j < s.segs.length; j++) {
+            if (Math.hypot(s.segs[j].x - bomb.x, s.segs[j].y - bomb.y) <= BLAST_R) {
+              hit = true;
+              break;
+            }
+          }
+          if (!hit) continue;
+
+          if (s.shieldTime > 0) {
+            s.shieldTime = 0;
+            addWave(s.x, s.y, 46, "#32d74b");
+            spawnSparks(s.x, s.y, "#32d74b", 12, 1);
+            if (screen === "playing") {
+              addPopup(s.x, s.y - 16, "เกราะแตก!", "#32d74b");
+              vibratePad(s.slot, 60);
+            }
+          } else if (s.length <= 6) {
+            killSnake(s, owner, "ทุ่นระเบิด");
+          } else {
+            var cut = Math.min(6, Math.floor(s.length) - 4);
+            dropSegmentsAsOrbs(s, cut);
+            s.length -= cut;
+            s.score = Math.max(0, s.score - cut);
+            rebuildSegments(s);
+            if (screen === "playing") {
+              vibratePad(s.slot, 120);
+              addPopup(s.x, s.y - 14, "-" + cut + " ปล้อง", "#ff9f0a");
+              if (owner && owner.id !== s.id) {
+                addFeed(owner.name + " ระเบิด " + s.name + " -" + cut + " ปล้อง!", bomb.color);
+              }
+            }
           }
         }
       }
 
-      function startRound() {
-        overText = "";
-        paused = false;
-        foods = [];
-        snakes = [makeSnake(1, 7, Math.floor(ROWS / 2), 1, 0, "#4f9dff")];
-        if (isP2Connected()) {
-          snakes.push(makeSnake(2, COLS - 8, Math.floor(ROWS / 2), -1, 0, "#ff5f6d"));
+      // ---- AI Controller ----
+      function isHazardAt(bot, px, py) {
+        if (ellipseNorm(px, py, arenaRx * 0.94, arenaRy * 0.94) > 1) return 3;
+        for (var i = 0; i < bombs.length; i++) {
+          var b = bombs[i];
+          if (b.armTimer <= 0.15 && Math.hypot(b.x - px, b.y - py) < 56) return 3;
         }
-        spawnFood(false);
-        if (snakes.length === 2) spawnFood(false);
+        for (var j = 0; j < snakes.length; j++) {
+          var o = snakes[j];
+          if (!o.alive || o.id === bot.id) continue;
+          for (var k = 0; k < o.segs.length; k += 2) {
+            if (Math.hypot(o.segs[k].x - px, o.segs[k].y - py) < o.r + bot.r + 16) return 2;
+          }
+        }
+        return 0;
       }
 
-      function queueDir(slot, name) {
-        var next = DIRS[name];
-        if (!next) return;
-        for (var i = 0; i < snakes.length; i++) {
-          var s = snakes[i];
-          if (s.slot !== slot || !s.alive) continue;
-          var ref = s.queue.length ? s.queue[s.queue.length - 1] : s.dir;
-          if (ref.x + next.x === 0 && ref.y + next.y === 0) return;
-          if (ref.x === next.x && ref.y === next.y) return;
-          if (s.queue.length < 2) s.queue.push(next);
+      function updateBotAI(bot, dt) {
+        bot.aiTimer -= dt;
+        if (bot.aiTimer > 0) return;
+        var diff = memStore.settings.botDiff;
+        bot.aiTimer = DIFF_INTERVALS[diff] + Math.random() * 0.03;
+
+        var look1 = diff === 2 ? 78 : (diff === 1 ? 64 : 50);
+        var look2 = diff === 2 ? 132 : 112;
+        var feelers = [0, -0.55, 0.55, -1.1, 1.1];
+        var bestAngle = bot.angle;
+        var dangerAhead = isHazardAt(bot, bot.x + Math.cos(bot.angle) * look1, bot.y + Math.sin(bot.angle) * look1);
+
+        if (dangerAhead > 0) {
+          var safeAngle = null;
+          for (var f = 1; f < feelers.length; f++) {
+            var ca = bot.angle + feelers[f];
+            var d1 = isHazardAt(bot, bot.x + Math.cos(ca) * look1, bot.y + Math.sin(ca) * look1);
+            var d2 = isHazardAt(bot, bot.x + Math.cos(ca) * look2, bot.y + Math.sin(ca) * look2);
+            if (d1 === 0 && d2 === 0) { safeAngle = ca; break; }
+          }
+          bestAngle = safeAngle !== null ? safeAngle : Math.atan2(CY - bot.y, CX - bot.x);
+          bot.aiBoost = bot.length > 14 && dangerAhead >= 2 && diff >= 1;
+          var panicChance = diff === 2 ? 0.78 : (diff === 1 ? 0.52 : 0.22);
+          if (bot.skillCd <= 0 && dangerAhead >= 2 && Math.random() < panicChance) {
+            triggerSkillB(bot);
+          }
+        } else {
+          var targetX = CX, targetY = CY, bestDist = 9999;
+          for (var r = 0; r < relics.length; r++) {
+            var rd = Math.hypot(relics[r].x - bot.x, relics[r].y - bot.y);
+            if (rd < 360 && rd < bestDist) {
+              bestDist = rd; targetX = relics[r].x; targetY = relics[r].y;
+            }
+          }
+          if (bestDist > 400) {
+            for (var o = 0; o < orbs.length; o++) {
+              var od = Math.hypot(orbs[o].x - bot.x, orbs[o].y - bot.y) / (orbs[o].value > 1 ? 1.7 : 1);
+              if (od < bestDist) {
+                bestDist = od; targetX = orbs[o].x; targetY = orbs[o].y;
+              }
+            }
+          }
+          bestAngle = Math.atan2(targetY - bot.y, targetX - bot.x);
+          bot.aiBoost = bot.lightningTime > 0 || (diff >= 1 && bot.length > 16 && bestDist < 140 && Math.random() < (diff === 2 ? 0.5 : 0.3));
+
+          if (bot.skillCd <= 0 && diff >= 1) {
+            for (var s = 0; s < snakes.length; s++) {
+              var other = snakes[s];
+              if (!other.alive || other.id === bot.id) continue;
+              if (Math.hypot(other.x - bot.x, other.y - bot.y) < 92 && Math.random() < (diff === 2 ? 0.45 : 0.25)) {
+                triggerSkillB(bot);
+                break;
+              }
+            }
+          }
+        }
+        bot.aiTargetAngle = bestAngle;
+      }
+
+      // ---- Menu Navigation & Input Handling ----
+      var SETTINGS_ROWS = 9;
+      var PAUSE_ITEMS = [
+        "เล่นต่อ",
+        "ตั้งค่าเกม",
+        "เชิญจอย QR Code",
+        "เริ่มแมตช์ใหม่",
+        "กลับหน้าเมนูหลัก",
+        "ออกจากเกมไปหน้าทีวี"
+      ];
+      var TITLE_ITEMS = [
+        "เริ่มเกม",
+        "เชิญผู้เล่นสแกน QR (P1 / P2)",
+        "วิธีเล่น & ข้อมูลไอเทม",
+        "ตั้งค่าเกม",
+        "ออกจากเกม"
+      ];
+      var RESULTS_ITEMS = ["เล่นอีกครั้ง", "เปลี่ยนโหมด / แต่งงู", "กลับหน้าเมนูหลัก"];
+
+      function cycle(arr, idx, dir) {
+        return (idx + dir + arr.length) % arr.length;
+      }
+
+      function adjustSetting(idx, dir) {
+        var st = memStore.settings;
+        if (idx === 0) {
+          var vols = [0, 25, 50, 75, 100];
+          st.sfxVol = vols[cycle(vols, Math.max(0, vols.indexOf(st.sfxVol)), dir)];
+          saveData();
+          uiSound("confirm");
+        } else if (idx === 1) {
+          var bvols = [0, 25, 50, 75, 100];
+          st.bgmVol = bvols[cycle(bvols, Math.max(0, bvols.indexOf(st.bgmVol)), dir)];
+          saveData();
+          tone(220, 0.14, "sawtooth", 0.04, null, true);
+        } else if (idx === 2) {
+          st.vibrate = !st.vibrate;
+          saveData();
+          uiSound("toggle");
+          if (st.vibrate) vibratePad(1, 35);
+        } else if (idx === 3) {
+          st.botDiff = (st.botDiff + dir + 3) % 3;
+          saveData();
+          uiSound("toggle");
+        } else if (idx === 4) {
+          var counts = [0, 2, 4, 6];
+          st.botCount = counts[cycle(counts, Math.max(0, counts.indexOf(st.botCount)), dir)];
+          saveData();
+          uiSound("toggle");
+        } else if (idx === 5) {
+          var secs = [60, 90, 120];
+          st.roundSecs = secs[cycle(secs, Math.max(0, secs.indexOf(st.roundSecs)), dir)];
+          saveData();
+          uiSound("toggle");
+        } else if (idx === 6) {
+          st.vfxHigh = !st.vfxHigh;
+          saveData();
+          uiSound("toggle");
+        } else if (idx === 7 && dir === 0) {
+          memStore.settings = Object.assign({}, DEFAULT_SETTINGS);
+          saveData();
+          uiSound("confirm");
+        } else if (idx === 8 && dir === 0) {
+          uiSound("back");
+          screen = settingsReturnScreen;
+        }
+      }
+
+      function handleMenuAction(btn, slot) {
+        if (joinOverlayOpen) {
+          if (btn === "a" || btn === "b" || btn === "start") {
+            joinOverlayOpen = false;
+            DSSI.showJoin(false);
+            uiSound("back");
+          }
+          return;
+        }
+
+        if (screen === "title") {
+          if (btn === "up") { titleIdx = (titleIdx + TITLE_ITEMS.length - 1) % TITLE_ITEMS.length; uiSound("move"); }
+          else if (btn === "down") { titleIdx = (titleIdx + 1) % TITLE_ITEMS.length; uiSound("move"); }
+          else if (btn === "a" || btn === "start") {
+            uiSound("confirm");
+            if (titleIdx === 0) screen = "loadout";
+            else if (titleIdx === 1) { joinOverlayOpen = true; DSSI.showJoin(true); }
+            else if (titleIdx === 2) screen = "howto";
+            else if (titleIdx === 3) { settingsReturnScreen = "title"; settingsIdx = 0; screen = "settings"; }
+            else if (titleIdx === 4) DSSI.exit();
+          }
+          return;
+        }
+
+        if (screen === "loadout") {
+          // Allow P2 to customize P2 skin directly anytime on loadout
+          if (slot === 2 && (btn === "left" || btn === "right")) {
+            memStore.p2SkinIdx = (memStore.p2SkinIdx + (btn === "right" ? 1 : -1) + SKINS.length) % SKINS.length;
+            saveData();
+            uiSound("toggle");
+            return;
+          }
+          if (btn === "up") { loadoutRow = (loadoutRow + 3) % 4; uiSound("move"); }
+          else if (btn === "down") { loadoutRow = (loadoutRow + 1) % 4; uiSound("move"); }
+          else if (btn === "left" || btn === "right") {
+            var d = btn === "right" ? 1 : -1;
+            if (loadoutRow === 0) memStore.modeIdx = (memStore.modeIdx + d + MODES.length) % MODES.length;
+            else if (loadoutRow === 1) memStore.p1SkinIdx = (memStore.p1SkinIdx + d + SKINS.length) % SKINS.length;
+            else if (loadoutRow === 2) memStore.p2SkinIdx = (memStore.p2SkinIdx + d + SKINS.length) % SKINS.length;
+            saveData();
+            uiSound("toggle");
+          } else if (btn === "b") {
+            uiSound("back");
+            screen = "title";
+          } else if (btn === "start" || (btn === "a" && loadoutRow === 3)) {
+            uiSound("confirm");
+            startMatch();
+          } else if (btn === "a") {
+            if (loadoutRow === 0) memStore.modeIdx = (memStore.modeIdx + 1) % MODES.length;
+            else if (loadoutRow === 1) memStore.p1SkinIdx = (memStore.p1SkinIdx + 1) % SKINS.length;
+            else if (loadoutRow === 2) memStore.p2SkinIdx = (memStore.p2SkinIdx + 1) % SKINS.length;
+            saveData();
+            uiSound("toggle");
+          }
+          return;
+        }
+
+        if (screen === "howto") {
+          if (btn === "a" || btn === "b" || btn === "start") {
+            uiSound("back");
+            screen = "title";
+          }
+          return;
+        }
+
+        if (screen === "settings") {
+          if (btn === "up") { settingsIdx = (settingsIdx + SETTINGS_ROWS - 1) % SETTINGS_ROWS; uiSound("move"); }
+          else if (btn === "down") { settingsIdx = (settingsIdx + 1) % SETTINGS_ROWS; uiSound("move"); }
+          else if (btn === "left") adjustSetting(settingsIdx, -1);
+          else if (btn === "right") adjustSetting(settingsIdx, 1);
+          else if (btn === "a" || btn === "start") {
+            if (settingsIdx < 7) adjustSetting(settingsIdx, 1);
+            else adjustSetting(settingsIdx, 0);
+          } else if (btn === "b") {
+            uiSound("back");
+            screen = settingsReturnScreen;
+          }
+          return;
+        }
+
+        if (screen === "playing" && paused) {
+          if (btn === "up") { pauseIdx = (pauseIdx + PAUSE_ITEMS.length - 1) % PAUSE_ITEMS.length; uiSound("move"); }
+          else if (btn === "down") { pauseIdx = (pauseIdx + 1) % PAUSE_ITEMS.length; uiSound("move"); }
+          else if (btn === "b" || btn === "start") {
+            paused = false;
+            uiSound("back");
+          } else if (btn === "a") {
+            uiSound("confirm");
+            if (pauseIdx === 0) paused = false;
+            else if (pauseIdx === 1) { settingsReturnScreen = "playing"; settingsIdx = 0; screen = "settings"; }
+            else if (pauseIdx === 2) { joinOverlayOpen = true; DSSI.showJoin(true); }
+            else if (pauseIdx === 3) startMatch();
+            else if (pauseIdx === 4) { paused = false; screen = "title"; startAttract(); }
+            else if (pauseIdx === 5) DSSI.exit();
+          }
+          return;
+        }
+
+        if (screen === "results") {
+          if (btn === "left" || btn === "up") { resultsIdx = (resultsIdx + RESULTS_ITEMS.length - 1) % RESULTS_ITEMS.length; uiSound("move"); }
+          else if (btn === "right" || btn === "down") { resultsIdx = (resultsIdx + 1) % RESULTS_ITEMS.length; uiSound("move"); }
+          else if (btn === "b") { uiSound("back"); screen = "title"; startAttract(); }
+          else if (btn === "a" || btn === "start") {
+            uiSound("confirm");
+            if (resultsIdx === 0) startMatch();
+            else if (resultsIdx === 1) { screen = "loadout"; startAttract(); }
+            else { screen = "title"; startAttract(); }
+          }
         }
       }
 
       DSSI.on("press", function (e) {
-        beep(0, 0.001, "sine", 0.0001);
+        ensureAudio();
+        if (screen !== "playing" || paused || joinOverlayOpen) {
+          handleMenuAction(e.button, e.slot);
+          return;
+        }
         if (e.button === "start") {
-          if (overText) {
-            startRound();
-          } else {
-            paused = !paused;
-            DSSI.showJoin(paused);
+          paused = true;
+          pauseIdx = 0;
+          uiSound("back");
+          return;
+        }
+        if (e.button === "b") {
+          for (var i = 0; i < snakes.length; i++) {
+            if (!snakes[i].isBot && snakes[i].slot === e.slot) {
+              triggerSkillB(snakes[i]);
+              break;
+            }
           }
-          return;
-        }
-        if (overText && (e.button === "a" || e.button === "b")) {
-          startRound();
-          return;
-        }
-        if (paused && e.button === "b") {
-          paused = false;
-          DSSI.showJoin(false);
-          DSSI.exit();
-          return;
-        }
-        if (DIRS[e.button]) {
-          queueDir(e.slot, e.button);
         }
       });
 
-      DSSI.on("playerJoin", function (p) {
-        if (p.slot === 2) {
-          startRound();
-          beep(640, 0.14, "triangle", 0.1);
+      // Poll analog joystick deflections for crisp menu navigation
+      var menuStickState = {
+        1: { dir: null, timer: 0 },
+        2: { dir: null, timer: 0 }
+      };
+
+      function pollMenuAxes(dt) {
+        if (screen === "playing" && !paused && !joinOverlayOpen) return;
+        for (var slot = 1; slot <= 2; slot++) {
+          var ax = DSSI.axis(slot);
+          var mag = Math.hypot(ax.x, ax.y);
+          var st = menuStickState[slot];
+          if (mag < 0.25) {
+            st.dir = null;
+            st.timer = 0;
+            continue;
+          }
+          if (mag >= 0.52) {
+            var dir = Math.abs(ax.x) > Math.abs(ax.y)
+              ? (ax.x > 0 ? "right" : "left")
+              : (ax.y > 0 ? "down" : "up");
+            if (st.dir !== dir) {
+              st.dir = dir;
+              st.timer = 0.24;
+              handleMenuAction(dir, slot);
+            } else {
+              st.timer -= dt;
+              if (st.timer <= 0) {
+                st.timer = 0.18;
+                handleMenuAction(dir, slot);
+              }
+            }
+          }
+        }
+      }
+
+      // Pointer click convenience for menus
+      canvas.addEventListener("click", function (ev) {
+        ensureAudio();
+        var rect = canvas.getBoundingClientRect();
+        var x = ((ev.clientX - rect.left) / rect.width) * W;
+        var y = ((ev.clientY - rect.top) / rect.height) * H;
+        for (var i = uiHits.length - 1; i >= 0; i--) {
+          var h = uiHits[i];
+          if (x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h) {
+            h.onClick();
+            return;
+          }
         }
       });
 
-      DSSI.on("playerLeave", function (p) {
-        if (p.slot === 2) startRound();
-      });
+      function syncSlot2() {
+        if (screen !== "playing") return;
+        var p2Human = isP2Connected();
+        var s2 = snakes[1];
+        if (!s2) return;
+        if (p2Human && s2.isBot) {
+          if (suddenDeath) {
+            startMatch();
+            return;
+          }
+          s2.isBot = false;
+          s2.slot = 2;
+          s2.name = "P2";
+          if (!s2.alive) respawnSnake(s2);
+          s2.shieldTime = Math.max(s2.shieldTime, 2.5);
+          addBanner("P2 เข้าร่วมสมรภูมิ!", 2.0);
+          tone(660, 0.14, "triangle", 0.08);
+        } else if (!p2Human && !s2.isBot) {
+          s2.isBot = true;
+          s2.slot = 0;
+          s2.name = MODES[memStore.modeIdx].id === "duel" ? "Champion" : "Fang";
+        }
+      }
 
-      function stepSnake(s) {
-        if (!s.alive) return;
-        if (s.queue.length) s.dir = s.queue.shift();
-        var head = {
-          x: (s.body[0].x + s.dir.x + COLS) % COLS,
-          y: (s.body[0].y + s.dir.y + ROWS) % ROWS
-        };
+      DSSI.on("playerJoin", function (p) { if (p.slot === 2) syncSlot2(); });
+      DSSI.on("playerLeave", function (p) { if (p.slot === 2) syncSlot2(); });
 
-        // Check body collision against all snakes
+      // ---- Simulation Step ----
+      function steerHuman(s) {
+        var ax = DSSI.axis(s.slot);
+        var dx = ax.x, dy = ax.y;
+        if (Math.hypot(dx, dy) <= 0.16) {
+          dx = (DSSI.isDown(s.slot, "right") ? 1 : 0) - (DSSI.isDown(s.slot, "left") ? 1 : 0);
+          dy = (DSSI.isDown(s.slot, "down") ? 1 : 0) - (DSSI.isDown(s.slot, "up") ? 1 : 0);
+        }
+        if (dx !== 0 || dy !== 0) {
+          return Math.atan2(dy, dx);
+        }
+        return s.angle;
+      }
+
+      function pickWinner(pool) {
+        var list = pool && pool.length > 0 ? pool : snakes;
+        var best = list[0];
+        for (var i = 1; i < list.length; i++) {
+          if (snakeTotalScore(list[i]) > snakeTotalScore(best)) best = list[i];
+        }
+        return best;
+      }
+
+      function updateArena(dt, isAttract) {
+        if (!isAttract) {
+          if (countdownTimer > 0) {
+            countdownTimer = Math.max(0, countdownTimer - dt);
+            var sec = Math.ceil(countdownTimer);
+            if (sec < lastBeepSecond && sec >= 1) {
+              lastBeepSecond = sec;
+              tone(480, 0.12, "triangle", 0.07);
+            }
+            if (countdownTimer <= 0 && lastBeepSecond > 0) {
+              lastBeepSecond = 0;
+              tone(880, 0.22, "triangle", 0.09);
+            }
+            return;
+          }
+          if (duelIntermission > 0) {
+            duelIntermission -= dt;
+            if (duelIntermission <= 0) startNextDuelRound();
+            return;
+          }
+        }
+
+        if (announceTimer > 0) announceTimer -= dt;
+        if (shakeTime > 0) shakeTime -= dt;
+        for (var kf = killFeed.length - 1; kf >= 0; kf--) {
+          killFeed[kf].life -= dt;
+          if (killFeed[kf].life <= 0) killFeed.splice(kf, 1);
+        }
+        for (var pp = popups.length - 1; pp >= 0; pp--) {
+          popups[pp].y -= 28 * dt;
+          popups[pp].life -= dt;
+          if (popups[pp].life <= 0) popups.splice(pp, 1);
+        }
+
+        var mode = isAttract ? "royale" : MODES[memStore.modeIdx].id;
+
+        if (!isAttract) {
+          timeLeft = Math.max(0, timeLeft - dt);
+          var sdAt = Math.min(25, Math.floor(roundDuration * 0.35));
+          if (mode === "royale" && !suddenDeath && timeLeft <= sdAt) {
+            suddenDeath = true;
+            addBanner("SUDDEN DEATH — ห้ามตาย!", 2.8);
+            addShake(6, 0.3);
+            tone(220, 0.32, "sawtooth", 0.08, 440);
+          }
+
+          if (mode === "rush") {
+            var rShrink = clamp((roundDuration - timeLeft) / roundDuration, 0, 1);
+            arenaRx = RX0 + (RX0 * 0.8 - RX0) * rShrink;
+            arenaRy = RY0 + (RY0 * 0.8 - RY0) * rShrink;
+          } else {
+            var shrinkStart = Math.max(10, roundDuration - (mode === "duel" ? 8 : 15));
+            var sShrink = clamp((shrinkStart - timeLeft) / shrinkStart, 0, 1);
+            arenaRx = RX0 + (RX_MIN - RX0) * sShrink;
+            arenaRy = RY0 + (RY_MIN - RY0) * sShrink;
+          }
+        } else {
+          // Gentle breathing arena in attract mode
+          if (timeLeft <= 20) timeLeft = 90;
+          timeLeft -= dt;
+          arenaRx = RX0 * 0.92;
+          arenaRy = RY0 * 0.92;
+        }
+
+        spawnAmbientOrbs();
+        relicSpawnTimer -= dt;
+        if (relicSpawnTimer <= 0) {
+          relicSpawnTimer = mode === "rush" ? 3.2 : 6.5;
+          spawnRelic();
+        }
+
+        // 1. Update snakes
         for (var i = 0; i < snakes.length; i++) {
-          var other = snakes[i];
-          if (!other.alive) continue;
-          var limit = other === s ? other.body.length - 1 : other.body.length;
-          for (var j = 0; j < limit; j++) {
-            if (other.body[j].x === head.x && other.body[j].y === head.y) {
-              s.alive = false;
-              DSSI.vibrate(s.slot, 180);
-              beep(160, 0.28, "sawtooth", 0.1);
-              checkRoundEnd();
-              return;
+          var s = snakes[i];
+          if (!s.alive) {
+            if (isAttract || (!suddenDeath && mode !== "duel")) {
+              s.respawnTimer -= dt;
+              if (s.respawnTimer <= 0) respawnSnake(s);
+            }
+            continue;
+          }
+
+          if (s.skillCd > 0) s.skillCd = Math.max(0, s.skillCd - dt);
+          if (s.phaseTime > 0) s.phaseTime = Math.max(0, s.phaseTime - dt);
+          if (s.shieldTime > 0) s.shieldTime = Math.max(0, s.shieldTime - dt);
+          if (s.lightningTime > 0) s.lightningTime = Math.max(0, s.lightningTime - dt);
+          if (s.magnetTime > 0) s.magnetTime = Math.max(0, s.magnetTime - dt);
+          if (s.frostTime > 0) s.frostTime = Math.max(0, s.frostTime - dt);
+
+          var targetAngle;
+          var wantBoost;
+          if (s.isBot) {
+            updateBotAI(s, dt);
+            targetAngle = s.aiTargetAngle;
+            wantBoost = s.aiBoost;
+          } else {
+            targetAngle = steerHuman(s);
+            wantBoost = DSSI.isDown(s.slot, "a");
+          }
+
+          var turnRate = 4.8 * (s.lightningTime > 0 ? 1.25 : 1) * (s.frostTime > 0 ? 0.65 : 1);
+          var diff = normAngle(targetAngle - s.angle);
+          var maxStep = turnRate * dt;
+          s.angle = normAngle(s.angle + clamp(diff, -maxStep, maxStep));
+
+          var canBoost = wantBoost && (s.lightningTime > 0 || s.length > 8);
+          s.boosting = canBoost;
+          var spd = canBoost ? 325 : 190;
+          if (s.phaseTime > 0) spd = 390;
+          if (s.frostTime > 0) spd *= 0.58;
+
+          if (canBoost && s.phaseTime <= 0 && s.lightningTime <= 0) {
+            s.boostDrainTimer += dt;
+            if (s.boostDrainTimer >= 0.45) {
+              s.boostDrainTimer -= 0.45;
+              s.length = Math.max(8, s.length - 1);
+              var tail = s.segs[s.segs.length - 1] || { x: s.x, y: s.y };
+              spawnOrb(tail.x, tail.y, 1, s.color);
+            }
+          } else {
+            s.boostDrainTimer = 0;
+          }
+
+          if (s.lightningTime > 0 && Math.random() < 0.35) spawnSparks(s.x, s.y, "#ffd60a", 1, 0.45);
+          else if (s.phaseTime > 0 && Math.random() < 0.45) spawnSparks(s.x, s.y, "#7df9ff", 1, 0.5);
+
+          s.x = clamp(s.x + Math.cos(s.angle) * spd * dt, 18, W - 18);
+          s.y = clamp(s.y + Math.sin(s.angle) * spd * dt, 70, H - 18);
+
+          var head0 = s.path[0];
+          if (!head0 || Math.hypot(s.x - head0.x, s.y - head0.y) >= PATH_STEP) {
+            s.path.unshift({ x: s.x, y: s.y });
+            var maxPath = Math.ceil((s.length * SEG_SPACING) / PATH_STEP) + 20;
+            if (s.path.length > maxPath) s.path.length = maxPath;
+          }
+          rebuildSegments(s);
+
+          if (ellipseNorm(s.x, s.y, arenaRx, arenaRy) > 1) {
+            s.stormTick += dt;
+            if (s.stormTick >= 0.28) {
+              s.stormTick -= 0.28;
+              s.length -= 1;
+              s.score = Math.max(0, s.score - 1);
+              spawnSparks(s.x, s.y, "#ff453a", 5, 0.7);
+              if (!isAttract) vibratePad(s.slot, 25);
+              if (s.length < 6) killSnake(s, null, "พายุพลาสมา");
+            }
+          } else {
+            s.stormTick = 0;
+          }
+
+          if (!isAttract && !s.isBot) {
+            var hudTxt = snakeTotalScore(s) + " แต้ม • " + (s.skillCd <= 0 ? "B พร้อม" : "B " + Math.ceil(s.skillCd) + "s");
+            DSSI.setPadHud(s.slot, hudTxt, s.color);
+          }
+        }
+
+        // 2. Orbs pickup + Magnet pull
+        for (var oi = orbs.length - 1; oi >= 0; oi--) {
+          var orb = orbs[oi];
+          var eaten = false;
+          for (var si = 0; si < snakes.length; si++) {
+            var sn = snakes[si];
+            if (!sn.alive) continue;
+            var d = Math.hypot(sn.x - orb.x, sn.y - orb.y);
+            if (sn.magnetTime > 0 && d < 180 && d > 1) {
+              var pull = 360 * dt;
+              orb.x += ((sn.x - orb.x) / d) * pull;
+              orb.y += ((sn.y - orb.y) / d) * pull;
+              d = Math.hypot(sn.x - orb.x, sn.y - orb.y);
+            }
+            if (d <= sn.r + (orb.value > 1 ? 10 : 7)) {
+              sn.length += orb.value * 0.42;
+              sn.score += orb.value;
+              if (!isAttract && !sn.isBot && orb.value > 1) {
+                tone(620, 0.06, "triangle", 0.05);
+                addPopup(orb.x, orb.y - 8, "+" + orb.value, sn.color);
+              }
+              eaten = true;
+              break;
+            }
+          }
+          if (eaten) orbs.splice(oi, 1);
+        }
+
+        // 3. Relics pickup
+        for (var ri = relics.length - 1; ri >= 0; ri--) {
+          var rel = relics[ri];
+          var picked = false;
+          for (var sj = 0; sj < snakes.length; sj++) {
+            var sp = snakes[sj];
+            if (!sp.alive) continue;
+            if (Math.hypot(sp.x - rel.x, sp.y - rel.y) <= sp.r + 16) {
+              sp.relicsPicked += 1;
+              if (rel.kind === "bolt") sp.lightningTime = 6.0;
+              else if (rel.kind === "shield") sp.shieldTime = 8.0;
+              else if (rel.kind === "magnet") sp.magnetTime = 7.0;
+              else if (rel.kind === "frost") {
+                addWave(sp.x, sp.y, 240, "#5ac8fa");
+                for (var sk = 0; sk < snakes.length; sk++) {
+                  var rival = snakes[sk];
+                  if (rival.alive && rival.id !== sp.id && Math.hypot(rival.x - sp.x, rival.y - sp.y) <= 240) {
+                    rival.frostTime = 3.5;
+                    spawnSparks(rival.x, rival.y, "#5ac8fa", 10, 0.8);
+                    if (!isAttract) {
+                      addPopup(rival.x, rival.y - 14, "แช่แข็ง!", "#5ac8fa");
+                      vibratePad(rival.slot, 40);
+                    }
+                  }
+                }
+              }
+              addWave(rel.x, rel.y, 44, rel.color);
+              spawnSparks(rel.x, rel.y, rel.color, 14, 0.9);
+              if (!isAttract) {
+                tone(740, 0.14, "triangle", 0.07, 1080);
+                vibratePad(sp.slot, 40);
+                addPopup(rel.x, rel.y - 12, rel.label, rel.color);
+                addFeed(sp.name + " เก็บ" + rel.label, rel.color);
+              }
+              picked = true;
+              break;
+            }
+          }
+          if (picked) relics.splice(ri, 1);
+        }
+
+        // 4. Tail Bombs
+        for (var bi = bombs.length - 1; bi >= 0; bi--) {
+          var bm = bombs[bi];
+          if (bm.armTimer > 0) bm.armTimer -= dt;
+          bm.life -= dt;
+          var triggered = bm.life <= 0;
+          if (!triggered && bm.armTimer <= 0) {
+            for (var bk = 0; bk < snakes.length; bk++) {
+              var target = snakes[bk];
+              if (!target.alive || target.phaseTime > 0) continue;
+              if (Math.hypot(target.x - bm.x, target.y - bm.y) <= 26) {
+                triggered = true;
+                break;
+              }
+            }
+          }
+          if (triggered) {
+            explodeBomb(bm);
+            bombs.splice(bi, 1);
+          }
+        }
+
+        // 5. Snake-vs-Snake collisions
+        for (var a = 0; a < snakes.length; a++) {
+          var sA = snakes[a];
+          if (!sA.alive) continue;
+          for (var b = 0; b < snakes.length; b++) {
+            if (a === b) continue;
+            var sB = snakes[b];
+            if (!sB.alive) continue;
+            var hitBody = false;
+            var hitSeg = null;
+            for (var segIdx = 1; segIdx < sB.segs.length; segIdx++) {
+              var seg = sB.segs[segIdx];
+              if (Math.hypot(sA.x - seg.x, sA.y - seg.y) < sA.r + sB.r * 0.78) {
+                hitBody = true;
+                hitSeg = seg;
+                break;
+              }
+            }
+            if (!hitBody) continue;
+
+            if (sA.phaseTime > 0) {
+              continue;
+            } else if (sA.shieldTime > 0) {
+              sA.shieldTime = 0;
+              sA.angle = normAngle(Math.atan2(sA.y - hitSeg.y, sA.x - hitSeg.x) + randRange(-0.3, 0.3));
+              sA.x += Math.cos(sA.angle) * 14;
+              sA.y += Math.sin(sA.angle) * 14;
+              addWave(sA.x, sA.y, 46, "#32d74b");
+              spawnSparks(sA.x, sA.y, "#32d74b", 14, 1);
+              if (!isAttract) {
+                addPopup(sA.x, sA.y - 16, "เกราะแตก!", "#32d74b");
+                tone(420, 0.14, "square", 0.06, 220);
+                vibratePad(sA.slot, 50);
+              }
+            } else {
+              killSnake(sA, sB, null);
+              break;
             }
           }
         }
 
-        s.body.unshift(head);
-        var ate = -1;
-        for (var k = 0; k < foods.length; k++) {
-          if (foods[k].x === head.x && foods[k].y === head.y) {
-            ate = k;
-            break;
+        // Head-to-head
+        for (var h1 = 0; h1 < snakes.length; h1++) {
+          var x1 = snakes[h1];
+          if (!x1.alive || x1.phaseTime > 0) continue;
+          for (var h2 = h1 + 1; h2 < snakes.length; h2++) {
+            var x2 = snakes[h2];
+            if (!x2.alive || x2.phaseTime > 0) continue;
+            var hd = Math.hypot(x1.x - x2.x, x1.y - x2.y);
+            if (hd >= x1.r + x2.r) continue;
+
+            if ((x1.shieldTime > 0) !== (x2.shieldTime > 0)) {
+              var winnerH = x1.shieldTime > 0 ? x1 : x2;
+              var loserH = x1.shieldTime > 0 ? x2 : x1;
+              winnerH.shieldTime = 0;
+              killSnake(loserH, winnerH, null);
+            } else {
+              var nx = hd > 0.1 ? (x1.x - x2.x) / hd : 1;
+              var ny = hd > 0.1 ? (x1.y - x2.y) / hd : 0;
+              x1.x += nx * 12; x1.y += ny * 12;
+              x2.x -= nx * 12; x2.y -= ny * 12;
+              x1.angle = normAngle(Math.atan2(ny, nx));
+              x2.angle = normAngle(Math.atan2(-ny, -nx));
+              x1.length = Math.max(6, x1.length - 2);
+              x2.length = Math.max(6, x2.length - 2);
+              spawnSparks((x1.x + x2.x) / 2, (x1.y + x2.y) / 2, "#ffffff", 12, 0.9);
+              if (!isAttract) {
+                tone(300, 0.1, "triangle", 0.06);
+                vibratePad(x1.slot, 45);
+                vibratePad(x2.slot, 45);
+              }
+            }
           }
         }
-        if (ate >= 0) {
-          var f = foods.splice(ate, 1)[0];
-          s.score += f.bonus ? 3 : 1;
-          if (snakes.length === 1 && s.score > bestSolo) bestSolo = s.score;
-          DSSI.vibrate(s.slot, 35);
-          beep(f.bonus ? 820 : 580, 0.09, "triangle", 0.09);
-          spawnFood(Math.random() < 0.18);
-        } else {
-          s.body.pop();
+
+        // 6. Particles & Shockwaves
+        for (var wi = waves.length - 1; wi >= 0; wi--) {
+          var wv = waves[wi];
+          wv.life -= dt;
+          wv.r = wv.maxR * (1 - wv.life / wv.maxLife);
+          if (wv.life <= 0) waves.splice(wi, 1);
+        }
+        for (var pi = sparks.length - 1; pi >= 0; pi--) {
+          var spk = sparks[pi];
+          spk.x += spk.vx * dt;
+          spk.y += spk.vy * dt;
+          spk.life -= dt;
+          if (spk.life <= 0) sparks.splice(pi, 1);
+        }
+
+        if (isAttract) return;
+
+        // 7. End-of-round checks
+        var aliveList = [];
+        for (var al = 0; al < snakes.length; al++) {
+          if (snakes[al].alive) aliveList.push(snakes[al]);
+        }
+
+        if (mode === "duel") {
+          if (aliveList.length <= 1 || timeLeft <= 0) {
+            var rWin = pickWinner(aliveList);
+            var wSlot = rWin.id === 1 ? 1 : 2;
+            duelWins[wSlot] += 1;
+            if (duelWins[1] >= 2 || duelWins[2] >= 2) {
+              finishMatch(duelWins[1] >= 2 ? snakes[0] : snakes[1]);
+            } else {
+              duelBanner = rWin.name + " ชนะยกที่ " + duelRound + "!";
+              duelIntermission = 2.2;
+              tone(620, 0.22, "triangle", 0.08, 920);
+            }
+          }
+          return;
+        }
+
+        if ((mode === "royale" && suddenDeath && aliveList.length <= 1) || timeLeft <= 0) {
+          finishMatch(pickWinner(aliveList));
         }
       }
 
-      function checkRoundEnd() {
-        if (snakes.length === 1) {
-          if (!snakes[0].alive) overText = "จบเกม! คะแนน " + snakes[0].score;
+      // ---- Shared Vector Drawing Helpers ----
+      function drawRelicIcon(kind, x, y, color) {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.strokeStyle = color;
+        ctx.fillStyle = color;
+        ctx.lineWidth = 2.2;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        if (kind === "bolt") {
+          ctx.beginPath();
+          ctx.moveTo(2, -9); ctx.lineTo(-5, 1); ctx.lineTo(0, 1);
+          ctx.lineTo(-2, 9); ctx.lineTo(5, -1); ctx.lineTo(0, -1);
+          ctx.closePath();
+          ctx.fill();
+        } else if (kind === "shield") {
+          ctx.beginPath();
+          ctx.moveTo(0, -9); ctx.lineTo(8, -5); ctx.lineTo(7, 3);
+          ctx.lineTo(0, 9); ctx.lineTo(-7, 3); ctx.lineTo(-8, -5);
+          ctx.closePath();
+          ctx.stroke();
+        } else if (kind === "magnet") {
+          ctx.beginPath();
+          ctx.arc(0, -1, 6, Math.PI, 0, false);
+          ctx.lineTo(6, 7); ctx.moveTo(-6, -1); ctx.lineTo(-6, 7);
+          ctx.stroke();
         } else {
-          var a1 = snakes[0].alive, a2 = snakes[1].alive;
-          if (!a1 && !a2) overText = "เสมอกัน!";
-          else if (!a1) overText = "P2 ชนะ!";
-          else if (!a2) overText = "P1 ชนะ!";
-        }
-      }
-
-      function update(dt) {
-        if (paused || overText) return;
-        for (var i = 0; i < snakes.length; i++) {
-          var s = snakes[i];
-          if (!s.alive) continue;
-          var interval = DSSI.isDown(s.slot, "a") ? 0.065 : 0.115;
-          s.stepTimer += dt;
-          while (s.stepTimer >= interval && !overText) {
-            s.stepTimer -= interval;
-            stepSnake(s);
+          for (var i = 0; i < 3; i++) {
+            var a = (i * Math.PI) / 3;
+            ctx.beginPath();
+            ctx.moveTo(Math.cos(a) * -8, Math.sin(a) * -8);
+            ctx.lineTo(Math.cos(a) * 8, Math.sin(a) * 8);
+            ctx.stroke();
           }
         }
+        ctx.restore();
       }
 
-      function draw(now) {
-        ctx.fillStyle = "#07090d";
+      function drawSnakeSegment(x, y, rad, i, bodyColor, accentColor, pattern) {
+        if (pattern === "stripes") {
+          ctx.fillStyle = i % 2 === 0 ? bodyColor : "#141926";
+          ctx.beginPath();
+          ctx.arc(x, y, rad, 0, Math.PI * 2);
+          ctx.fill();
+          if (i % 2 === 1) {
+            ctx.strokeStyle = accentColor;
+            ctx.lineWidth = 1.8;
+            ctx.stroke();
+          }
+        } else if (pattern === "rings") {
+          ctx.fillStyle = bodyColor;
+          ctx.beginPath();
+          ctx.arc(x, y, rad, 0, Math.PI * 2);
+          ctx.fill();
+          if (i % 3 === 0) {
+            ctx.strokeStyle = accentColor;
+            ctx.lineWidth = 2;
+            ctx.stroke();
+          }
+        } else if (pattern === "core") {
+          ctx.fillStyle = "#121622";
+          ctx.beginPath();
+          ctx.arc(x, y, rad, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = i % 2 === 0 ? bodyColor : accentColor;
+          ctx.beginPath();
+          ctx.arc(x, y, rad * 0.52, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.fillStyle = bodyColor;
+          ctx.beginPath();
+          ctx.arc(x, y, rad, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      function drawSnake(s, now) {
+        if (!s.alive || s.segs.length === 0) return;
+
+        ctx.save();
+        var isGhost = s.phaseTime > 0;
+        var isFrost = s.frostTime > 0;
+        var bodyColor = isFrost ? "#70d7ff" : s.color;
+        var accentColor = isFrost ? "#d6f4ff" : s.accent;
+        ctx.globalAlpha = isGhost ? 0.42 : 1;
+
+        if (memStore.settings.vfxHigh && (s.boosting || isGhost || s.lightningTime > 0)) {
+          ctx.shadowBlur = 16;
+          ctx.shadowColor = isGhost ? "#7df9ff" : (s.lightningTime > 0 ? "#ffd60a" : bodyColor);
+        }
+
+        for (var i = s.segs.length - 1; i >= 1; i--) {
+          var seg = s.segs[i];
+          var taper = i > s.segs.length - 4 ? (s.segs.length - i) / 4 : 1;
+          var rad = s.r * (0.68 + 0.32 * taper);
+          drawSnakeSegment(seg.x, seg.y, rad, i, bodyColor, accentColor, s.pattern);
+        }
+
+        ctx.fillStyle = isGhost ? "#d9fbff" : bodyColor;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.r * 1.12, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+
+        var ex = Math.cos(s.angle), ey = Math.sin(s.angle);
+        var px = -ey, py = ex;
+        var eyeFwd = s.r * 0.42, eyeSide = s.r * 0.46;
+        for (var side = -1; side <= 1; side += 2) {
+          var cxEye = s.x + ex * eyeFwd + px * eyeSide * side;
+          var cyEye = s.y + ey * eyeFwd + py * eyeSide * side;
+          ctx.fillStyle = "#ffffff";
+          ctx.beginPath();
+          ctx.arc(cxEye, cyEye, s.r * 0.34, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = "#080a10";
+          ctx.beginPath();
+          ctx.arc(cxEye + ex * 1.5, cyEye + ey * 1.5, s.r * 0.17, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        if (s.shieldTime > 0) {
+          ctx.strokeStyle = "rgba(50, 215, 75, " + (0.65 + Math.sin(now / 120) * 0.25).toFixed(2) + ")";
+          ctx.lineWidth = 2.6;
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, s.r + 7, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        if (s.magnetTime > 0) {
+          ctx.strokeStyle = "rgba(191, 90, 242, 0.35)";
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([6, 6]);
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, s.r + 14 + (now % 400) / 30, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
+        if (screen === "playing" && !s.isBot) {
+          var arcR = s.r + 12;
+          if (s.skillCd > 0) {
+            var frac = 1 - s.skillCd / 3.2;
+            ctx.strokeStyle = "rgba(255,255,255,0.22)";
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            ctx.arc(s.x, s.y, arcR, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
+            ctx.stroke();
+          } else {
+            ctx.fillStyle = "#7df9ff";
+            ctx.beginPath();
+            ctx.arc(s.x, s.y - arcR - 4, 3.2, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+
+        if (screen === "playing") {
+          ctx.globalAlpha = 0.85;
+          ctx.textAlign = "center";
+          ctx.font = "700 12px Inter, 'Noto Sans Thai', sans-serif";
+          ctx.fillStyle = "#f4f4f6";
+          ctx.fillText(s.name, s.x, s.y - s.r - 14);
+        }
+        ctx.restore();
+      }
+
+      function drawArenaWorld(now, topY) {
+        ctx.fillStyle = "#060810";
         ctx.fillRect(0, 0, W, H);
 
-        // Header HUD
-        ctx.textAlign = "left";
-        ctx.font = "700 24px Inter, 'Noto Sans Thai', system-ui, sans-serif";
-        ctx.fillStyle = "#4f9dff";
-        ctx.fillText("P1: " + (snakes[0] ? snakes[0].score : 0), OX, 52);
-
-        ctx.textAlign = "center";
-        ctx.font = "600 16px Inter, 'Noto Sans Thai', system-ui, sans-serif";
-        ctx.fillStyle = "rgba(244,244,246,0.5)";
-        ctx.fillText("กดปุ่ม A ค้างเพื่อเร่งสปีด  •  ทะลุขอบสนามได้", W / 2, 50);
-
-        ctx.textAlign = "right";
-        ctx.font = "700 24px Inter, 'Noto Sans Thai', system-ui, sans-serif";
-        if (snakes.length === 2) {
-          ctx.fillStyle = "#ff5f6d";
-          ctx.fillText("P2: " + snakes[1].score, W - OX, 52);
-        } else {
-          ctx.fillStyle = "#32d74b";
-          ctx.fillText("สถิติสูงสุด: " + bestSolo, W - OX, 52);
-        }
-
-        // Board grid
-        ctx.fillStyle = "#0c1017";
-        ctx.beginPath();
-        ctx.roundRect(OX - 8, OY - 8, COLS * CELL + 16, ROWS * CELL + 16, 16);
-        ctx.fill();
-        ctx.strokeStyle = "rgba(255,255,255,0.08)";
-        ctx.lineWidth = 2;
-        ctx.stroke();
-
-        ctx.strokeStyle = "rgba(255,255,255,0.025)";
+        ctx.strokeStyle = "rgba(255,255,255,0.03)";
         ctx.lineWidth = 1;
-        for (var gx = 1; gx < COLS; gx++) {
-          ctx.beginPath();
-          ctx.moveTo(OX + gx * CELL, OY);
-          ctx.lineTo(OX + gx * CELL, OY + ROWS * CELL);
-          ctx.stroke();
+        for (var gx = 0; gx < W; gx += 48) {
+          ctx.beginPath(); ctx.moveTo(gx, topY); ctx.lineTo(gx, H); ctx.stroke();
         }
-        for (var gy = 1; gy < ROWS; gy++) {
-          ctx.beginPath();
-          ctx.moveTo(OX, OY + gy * CELL);
-          ctx.lineTo(OX + COLS * CELL, OY + gy * CELL);
-          ctx.stroke();
+        for (var gy = topY; gy < H; gy += 48) {
+          ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(W, gy); ctx.stroke();
         }
 
-        // Food
-        var pulse = 0.85 + Math.sin(now / 160) * 0.15;
-        for (var k = 0; k < foods.length; k++) {
-          var f = foods[k];
-          var cx = OX + f.x * CELL + CELL / 2;
-          var cy = OY + f.y * CELL + CELL / 2;
-          ctx.shadowBlur = 18;
-          ctx.shadowColor = f.bonus ? "#ffd60a" : "#32d74b";
-          ctx.fillStyle = f.bonus ? "#ffd60a" : "#32d74b";
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, topY, W, H - topY);
+        ctx.ellipse(CX, CY, arenaRx, arenaRy, 0, 0, Math.PI * 2, true);
+        ctx.fillStyle = suddenDeath ? "rgba(255, 59, 48, 0.16)" : "rgba(255, 59, 48, 0.08)";
+        ctx.fill("evenodd");
+        ctx.restore();
+
+        ctx.strokeStyle = suddenDeath ? "#ff453a" : "rgba(79, 157, 255, 0.65)";
+        ctx.lineWidth = suddenDeath ? 3.5 : 2.5;
+        if (memStore.settings.vfxHigh) {
+          ctx.shadowBlur = 16;
+          ctx.shadowColor = suddenDeath ? "#ff453a" : "#4f9dff";
+        }
+        ctx.beginPath();
+        ctx.ellipse(CX, CY, arenaRx, arenaRy, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.shadowBlur = 0;
+
+        var pulse = 0.86 + Math.sin(now / 150) * 0.14;
+        for (var oi = 0; oi < orbs.length; oi++) {
+          var o = orbs[oi];
+          var rad = (o.value > 1 ? 7.5 : 5) * pulse;
+          ctx.fillStyle = o.color;
+          if (memStore.settings.vfxHigh) {
+            ctx.shadowBlur = o.value > 1 ? 12 : 5;
+            ctx.shadowColor = o.color;
+          }
           ctx.beginPath();
-          ctx.arc(cx, cy, (f.bonus ? 11 : 8.5) * pulse, 0, Math.PI * 2);
+          ctx.arc(o.x, o.y, rad, 0, Math.PI * 2);
           ctx.fill();
         }
         ctx.shadowBlur = 0;
 
-        // Snakes
-        for (var i = 0; i < snakes.length; i++) {
-          var s = snakes[i];
-          ctx.shadowBlur = 14;
-          ctx.shadowColor = s.color;
-          for (var j = s.body.length - 1; j >= 0; j--) {
-            var seg = s.body[j];
-            ctx.fillStyle = j === 0 ? "#ffffff" : s.color;
-            ctx.globalAlpha = j === 0 ? 1 : Math.max(0.42, 1 - j * 0.018);
-            ctx.beginPath();
-            ctx.roundRect(OX + seg.x * CELL + 2, OY + seg.y * CELL + 2, CELL - 4, CELL - 4, j === 0 ? 9 : 7);
-            ctx.fill();
+        for (var ri = 0; ri < relics.length; ri++) {
+          var rel = relics[ri];
+          var bob = Math.sin(now / 220 + rel.phase) * 3;
+          ctx.fillStyle = "rgba(10, 12, 20, 0.85)";
+          ctx.strokeStyle = rel.color;
+          ctx.lineWidth = 2.2;
+          if (memStore.settings.vfxHigh) {
+            ctx.shadowBlur = 16;
+            ctx.shadowColor = rel.color;
           }
+          ctx.beginPath();
+          ctx.arc(rel.x, rel.y + bob, 16, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.shadowBlur = 0;
+          drawRelicIcon(rel.kind, rel.x, rel.y + bob, rel.color);
+        }
+
+        for (var bi = 0; bi < bombs.length; bi++) {
+          var bm = bombs[bi];
+          var blink = bm.armTimer <= 0 && Math.sin(now / 70) > 0;
+          ctx.strokeStyle = bm.armTimer > 0 ? "rgba(255,255,255,0.35)" : (blink ? "#ff453a" : bm.color);
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(bm.x, bm.y, 16, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.fillStyle = blink ? "#ff453a" : bm.color;
+          ctx.beginPath();
+          ctx.arc(bm.x, bm.y, 8, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        for (var wi = 0; wi < waves.length; wi++) {
+          var wv = waves[wi];
+          ctx.globalAlpha = Math.max(0, wv.life / wv.maxLife) * 0.7;
+          ctx.strokeStyle = wv.color;
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(wv.x, wv.y, wv.r, 0, Math.PI * 2);
+          ctx.stroke();
         }
         ctx.globalAlpha = 1;
+
+        for (var si = snakes.length - 1; si >= 0; si--) {
+          drawSnake(snakes[si], now);
+        }
+
+        for (var pi = 0; pi < sparks.length; pi++) {
+          var spk = sparks[pi];
+          ctx.globalAlpha = clamp(spk.life / spk.maxLife, 0, 1);
+          ctx.fillStyle = spk.color;
+          ctx.beginPath();
+          ctx.arc(spk.x, spk.y, spk.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+      }
+
+      // ---- Screen Renderers ----
+      function drawPanel(x, y, w, h, focused, accent) {
+        ctx.save();
+        ctx.fillStyle = focused ? "rgba(30, 38, 60, 0.94)" : "rgba(15, 19, 30, 0.88)";
+        ctx.strokeStyle = focused ? (accent || "#4f9dff") : "rgba(255,255,255,0.1)";
+        ctx.lineWidth = focused ? 2.2 : 1;
+        if (focused && memStore.settings.vfxHigh) {
+          ctx.shadowBlur = 18;
+          ctx.shadowColor = accent || "#4f9dff";
+        }
+        ctx.beginPath();
+        ctx.roundRect(x, y, w, h, 16);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      function drawTitleScreen(now) {
+        drawArenaWorld(now, 0);
+        // Radial vignette scrim over attract battle
+        var grad = ctx.createRadialGradient(CX, CY - 40, 80, CX, CY, 760);
+        grad.addColorStop(0, "rgba(6, 8, 16, 0.72)");
+        grad.addColorStop(1, "rgba(6, 8, 16, 0.92)");
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, W, H);
+
+        // Player connection badges top-left
+        var p1Ok = isP1Connected(), p2Ok = isP2Connected();
+        ctx.textAlign = "left";
+        ctx.font = "700 13px Inter, 'Noto Sans Thai', sans-serif";
+        ctx.fillStyle = p1Ok ? "#32d74b" : "rgba(244,244,246,0.5)";
+        ctx.fillText("● P1 " + (p1Ok ? "เชื่อมต่อแล้ว" : "คีย์บอร์ด / รอจอย"), 34, 38);
+        ctx.fillStyle = p2Ok ? "#32d74b" : "rgba(244,244,246,0.4)";
+        ctx.fillText("● P2 " + (p2Ok ? "เชื่อมต่อแล้ว" : "รอสแกน (หรือเล่นคนเดียว)"), 220, 38);
+
+        // Career pills top-right
+        ctx.textAlign = "right";
+        ctx.fillStyle = "rgba(244,244,246,0.72)";
+        ctx.fillText(
+          "สถิติสูงสุด " + memStore.career.bestScore + "  •  แมตช์ " + memStore.career.matchesPlayed +
+          "  •  สอยรวม " + memStore.career.totalKills,
+          W - 34, 38
+        );
+
+        // Emblem + Title
+        ctx.textAlign = "center";
+        if (memStore.settings.vfxHigh) {
+          ctx.shadowBlur = 28;
+          ctx.shadowColor = "#4f9dff";
+        }
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "900 62px Inter, 'Noto Sans Thai', sans-serif";
+        ctx.fillText("CYBER SNAKE ROYALE", CX, 152);
         ctx.shadowBlur = 0;
 
-        if (paused || overText) {
-          ctx.fillStyle = "rgba(7, 9, 13, 0.78)";
-          ctx.fillRect(0, 0, W, H);
+        ctx.font = "600 19px Inter, 'Noto Sans Thai', sans-serif";
+        ctx.fillStyle = "rgba(168, 220, 255, 0.85)";
+        ctx.fillText("สมรภูมิเจ้างู 360° • พุ่งทะลุร่าง • วางทุ่นระเบิด • วงบีบ Sudden Death", CX, 190);
+
+        // 5-item Menu
+        var mw = 460, mh = 56, gap = 14, startY = 248;
+        for (var i = 0; i < TITLE_ITEMS.length; i++) {
+          var y = startY + i * (mh + gap);
+          var focused = titleIdx === i;
+          drawPanel(CX - mw / 2, y, mw, mh, focused, i === 0 ? "#4f9dff" : "#8fb8ff");
           ctx.textAlign = "center";
+          ctx.font = (focused ? "800" : "600") + " 21px Inter, 'Noto Sans Thai', sans-serif";
+          ctx.fillStyle = focused ? "#ffffff" : "rgba(244,244,246,0.76)";
+          ctx.fillText(TITLE_ITEMS[i], CX, y + 36);
+
+          (function (idx) {
+            uiHits.push({
+              x: CX - mw / 2, y: y, w: mw, h: mh,
+              onClick: function () { titleIdx = idx; handleMenuAction("a", 1); }
+            });
+          })(i);
+        }
+
+        ctx.textAlign = "center";
+        ctx.font = "500 14px Inter, 'Noto Sans Thai', sans-serif";
+        ctx.fillStyle = "rgba(244,244,246,0.48)";
+        ctx.fillText("เลื่อนขึ้น/ลงเพื่อเลือก  •  กด A / START / Enter เพื่อตกลง", CX, H - 24);
+      }
+
+      function drawLoadoutScreen(now) {
+        drawArenaWorld(now, 0);
+        ctx.fillStyle = "rgba(6, 8, 16, 0.86)";
+        ctx.fillRect(0, 0, W, H);
+
+        ctx.textAlign = "center";
+        ctx.font = "800 38px Inter, 'Noto Sans Thai', sans-serif";
+        ctx.fillStyle = "#ffffff";
+        ctx.fillText("เตรียมพร้อมก่อนลงสนาม", CX, 76);
+
+        var pw = 880, px = CX - pw / 2;
+
+        // Row 0: Mode Selector
+        var mode = MODES[memStore.modeIdx];
+        drawPanel(px, 114, pw, 112, loadoutRow === 0, "#4f9dff");
+        ctx.textAlign = "left";
+        ctx.font = "700 14px Inter, 'Noto Sans Thai', sans-serif";
+        ctx.fillStyle = "rgba(244,244,246,0.5)";
+        ctx.fillText("โหมดการเล่น (ซ้าย / ขวา เพื่อเปลี่ยน)", px + 28, 144);
+        ctx.font = "800 26px Inter, 'Noto Sans Thai', sans-serif";
+        ctx.fillStyle = "#4f9dff";
+        ctx.fillText("◀   " + mode.name + "   ▶", px + 28, 180);
+        ctx.font = "500 15px Inter, 'Noto Sans Thai', sans-serif";
+        ctx.fillStyle = "rgba(244,244,246,0.75)";
+        ctx.fillText(mode.desc, px + 28, 208);
+        uiHits.push({ x: px, y: 114, w: pw, h: 112, onClick: function () { loadoutRow = 0; handleMenuAction("right", 1); } });
+
+        // Row 1 & Row 2: P1 and P2 Skin Cards with animated mini-snake
+        for (var p = 0; p < 2; p++) {
+          var rowIdx = p + 1;
+          var ry = 248 + p * 136;
+          var skin = SKINS[p === 0 ? memStore.p1SkinIdx : memStore.p2SkinIdx];
+          var label = p === 0 ? "สกินผู้เล่น P1" : (isP2Connected() ? "สกินผู้เล่น P2" : "สกินคู่แข่ง / P2");
+          drawPanel(px, ry, pw, 116, loadoutRow === rowIdx, skin.color);
+
+          ctx.textAlign = "left";
+          ctx.font = "700 14px Inter, 'Noto Sans Thai', sans-serif";
+          ctx.fillStyle = "rgba(244,244,246,0.55)";
+          ctx.fillText(label + " (ซ้าย / ขวา)", px + 28, ry + 32);
+          ctx.font = "800 24px Inter, 'Noto Sans Thai', sans-serif";
+          ctx.fillStyle = skin.color;
+          ctx.fillText("◀  " + skin.name + "  ▶", px + 28, ry + 72);
+
+          // Live mini-snake preview on right side of card
+          var previewX = px + pw - 240, previewY = ry + 62;
+          for (var seg = 9; seg >= 0; seg--) {
+            var sx = previewX + seg * 16;
+            var sy = previewY + Math.sin(now / 180 + seg * 0.55 + p) * 7;
+            drawSnakeSegment(sx, sy, seg === 0 ? 13 : 10.5, seg, skin.color, skin.accent, skin.pattern);
+          }
+
+          (function (ri) {
+            uiHits.push({ x: px, y: ry, w: pw, h: 116, onClick: function () { loadoutRow = ri; handleMenuAction("right", 1); } });
+          })(rowIdx);
+        }
+
+        // Row 3: Start Match CTA
+        drawPanel(CX - 220, 540, 440, 64, loadoutRow === 3, "#32d74b");
+        ctx.textAlign = "center";
+        ctx.font = "800 24px Inter, 'Noto Sans Thai', sans-serif";
+        ctx.fillStyle = loadoutRow === 3 ? "#32d74b" : "#ffffff";
+        ctx.fillText("ลุยสมรภูมิ! (START)", CX, 581);
+        uiHits.push({ x: CX - 220, y: 540, w: 440, h: 64, onClick: function () { loadoutRow = 3; handleMenuAction("a", 1); } });
+
+        ctx.font = "500 14px Inter, 'Noto Sans Thai', sans-serif";
+        ctx.fillStyle = "rgba(244,244,246,0.48)";
+        ctx.fillText("ขึ้น/ลง: เลือกรายการ  •  ซ้าย/ขวา: เปลี่ยนโหมดและสกิน  •  B: ย้อนกลับ", CX, H - 24);
+      }
+
+      function drawHowToScreen(now) {
+        drawArenaWorld(now, 0);
+        ctx.fillStyle = "rgba(6, 8, 16, 0.9)";
+        ctx.fillRect(0, 0, W, H);
+
+        ctx.textAlign = "center";
+        ctx.font = "800 36px Inter, 'Noto Sans Thai', sans-serif";
+        ctx.fillStyle = "#ffffff";
+        ctx.fillText("วิธีเล่น & ข้อมูลไอเทมธาตุ", CX, 68);
+
+        // Left Card: Controls & Rules
+        drawPanel(80, 108, 530, 500, false, "#4f9dff");
+        ctx.textAlign = "left";
+        ctx.font = "800 22px Inter, 'Noto Sans Thai', sans-serif";
+        ctx.fillStyle = "#4f9dff";
+        ctx.fillText("การควบคุมและกติกา", 112, 152);
+
+        var rules = [
+          ["จอยอนาล็อก 360°", "ลากจอยฝั่งซ้ายเพื่อเลี้ยวอย่างอิสระทุกทิศทาง"],
+          ["ปุ่ม A ค้าง (Turbo)", "เร่งสปีดไล่ตัดหน้าคู่แข่ง (แลกกับปล้องหาง)"],
+          ["ปุ่ม B (Phase + Bomb)", "พุ่งทะลุร่างคู่แข่ง 0.6 วิ + วางทุ่นระเบิดที่หาง"],
+          ["กฎ Slither Arena", "ชนหางตัวเองไม่ตาย! ดักให้หัวคู่แข่งชนตัวเรา"],
+          ["พายุพลาสมา", "หลีกเลี่ยงนอกวงสีฟ้า มิฉะนั้นจะเสียปล้องต่อเนื่อง"]
+        ];
+        for (var i = 0; i < rules.length; i++) {
+          var ry = 198 + i * 76;
+          ctx.font = "800 17px Inter, 'Noto Sans Thai', sans-serif";
+          ctx.fillStyle = "#ffffff";
+          ctx.fillText("• " + rules[i][0], 112, ry);
+          ctx.font = "500 15px Inter, 'Noto Sans Thai', sans-serif";
+          ctx.fillStyle = "rgba(244,244,246,0.72)";
+          ctx.fillText(rules[i][1], 128, ry + 24);
+        }
+
+        // Right Card: Elemental Relics
+        drawPanel(648, 108, 552, 500, false, "#ffd60a");
+        ctx.font = "800 22px Inter, 'Noto Sans Thai', sans-serif";
+        ctx.fillStyle = "#ffd60a";
+        ctx.fillText("ไอเทมธาตุ 4 ชนิด", 680, 152);
+
+        for (var r = 0; r < RELIC_TYPES.length; r++) {
+          var rel = RELIC_TYPES[r];
+          var iy = 216 + r * 92;
+          ctx.fillStyle = "rgba(10, 14, 24, 0.9)";
+          ctx.strokeStyle = rel.color;
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.arc(706, iy, 22, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          drawRelicIcon(rel.kind, 706, iy, rel.color);
+
+          ctx.textAlign = "left";
+          ctx.font = "800 18px Inter, 'Noto Sans Thai', sans-serif";
+          ctx.fillStyle = rel.color;
+          ctx.fillText(rel.label, 746, iy - 4);
+          ctx.font = "500 14px Inter, 'Noto Sans Thai', sans-serif";
+          ctx.fillStyle = "rgba(244,244,246,0.76)";
+          ctx.fillText(rel.desc, 746, iy + 20);
+        }
+
+        drawPanel(CX - 150, 632, 300, 48, true, "#4f9dff");
+        ctx.textAlign = "center";
+        ctx.font = "700 18px Inter, 'Noto Sans Thai', sans-serif";
+        ctx.fillStyle = "#ffffff";
+        ctx.fillText("กลับเมนูหลัก (A / B)", CX, 662);
+        uiHits.push({ x: CX - 150, y: 632, w: 300, h: 48, onClick: function () { handleMenuAction("b", 1); } });
+      }
+
+      function drawSettingsScreen(now) {
+        drawArenaWorld(now, 0);
+        ctx.fillStyle = "rgba(6, 8, 16, 0.9)";
+        ctx.fillRect(0, 0, W, H);
+
+        ctx.textAlign = "center";
+        ctx.font = "800 36px Inter, 'Noto Sans Thai', sans-serif";
+        ctx.fillStyle = "#ffffff";
+        ctx.fillText("ตั้งค่าเกม", CX, 68);
+
+        var st = memStore.settings;
+        var rows = [
+          { label: "เสียงเอฟเฟกต์ (SFX)", val: st.sfxVol + "%", pct: st.sfxVol / 100 },
+          { label: "เสียงดนตรี (BGM Synthwave)", val: st.bgmVol + "%", pct: st.bgmVol / 100 },
+          { label: "สั่นจอยมือถือ (Haptic)", val: st.vibrate ? "เปิด" : "ปิด" },
+          { label: "ความเก่งบอท AI", val: DIFF_LABELS[st.botDiff] },
+          { label: "จำนวนบอทเพิ่มเติม", val: st.botCount + " ตัว" },
+          { label: "เวลาต่อรอบ", val: st.roundSecs + " วินาที" },
+          { label: "เอฟเฟกต์แสงนีออน & สั่นจอ", val: st.vfxHigh ? "สูง" : "ประหยัด" },
+          { label: "คืนค่าเริ่มต้น", action: true },
+          { label: "บันทึกและย้อนกลับ", action: true }
+        ];
+
+        var pw = 760, rh = 52, gap = 8, startY = 104;
+        for (var i = 0; i < rows.length; i++) {
+          var row = rows[i];
+          var ry = startY + i * (rh + gap);
+          var focused = settingsIdx === i;
+          drawPanel(CX - pw / 2, ry, pw, rh, focused, row.action && i === 8 ? "#32d74b" : "#4f9dff");
+
+          if (row.action) {
+            ctx.textAlign = "center";
+            ctx.font = "700 18px Inter, 'Noto Sans Thai', sans-serif";
+            ctx.fillStyle = focused ? "#ffffff" : "rgba(244,244,246,0.78)";
+            ctx.fillText(row.label, CX, ry + 33);
+          } else {
+            ctx.textAlign = "left";
+            ctx.font = "600 18px Inter, 'Noto Sans Thai', sans-serif";
+            ctx.fillStyle = focused ? "#ffffff" : "rgba(244,244,246,0.82)";
+            ctx.fillText(row.label, CX - pw / 2 + 26, ry + 33);
+
+            if (typeof row.pct === "number") {
+              var bx = CX + 60, bw = 160;
+              ctx.fillStyle = "rgba(255,255,255,0.12)";
+              ctx.beginPath(); ctx.roundRect(bx, ry + 22, bw, 8, 4); ctx.fill();
+              ctx.fillStyle = "#4f9dff";
+              ctx.beginPath(); ctx.roundRect(bx, ry + 22, bw * row.pct, 8, 4); ctx.fill();
+            }
+
+            ctx.textAlign = "right";
+            ctx.font = "800 18px Inter, 'Noto Sans Thai', sans-serif";
+            ctx.fillStyle = focused ? "#a8dcff" : "#4f9dff";
+            ctx.fillText("◀  " + row.val + "  ▶", CX + pw / 2 - 26, ry + 33);
+          }
+
+          (function (idx, isAct) {
+            uiHits.push({
+              x: CX - pw / 2, y: ry, w: pw, h: rh,
+              onClick: function () {
+                settingsIdx = idx;
+                adjustSetting(idx, isAct ? 0 : 1);
+              }
+            });
+          })(i, !!row.action);
+        }
+
+        ctx.textAlign = "center";
+        ctx.font = "500 14px Inter, 'Noto Sans Thai', sans-serif";
+        ctx.fillStyle = "rgba(244,244,246,0.48)";
+        ctx.fillText("ขึ้น/ลง: เลือก  •  ซ้าย/ขวา หรือ A: ปรับค่า  •  B: บันทึกและกลับ", CX, H - 22);
+      }
+
+      function drawHud() {
+        ctx.fillStyle = "rgba(8, 10, 18, 0.9)";
+        ctx.fillRect(0, 0, W, 62);
+        ctx.strokeStyle = "rgba(255,255,255,0.08)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(0, 62); ctx.lineTo(W, 62);
+        ctx.stroke();
+
+        var p1 = snakes[0];
+        ctx.textAlign = "left";
+        ctx.font = "800 20px Inter, 'Noto Sans Thai', sans-serif";
+        ctx.fillStyle = p1.color;
+        ctx.fillText("P1  " + snakeTotalScore(p1) + " แต้ม", 28, 30);
+        ctx.font = "600 13px Inter, 'Noto Sans Thai', sans-serif";
+        ctx.fillStyle = "rgba(244,244,246,0.68)";
+        var p1Skill = p1.skillCd <= 0 ? "B พร้อม" : ("B " + p1.skillCd.toFixed(1) + "s");
+        ctx.fillText("ยาว " + Math.floor(p1.length) + "  •  สอย " + p1.kills + "  •  " + p1Skill, 28, 50);
+
+        var mode = MODES[memStore.modeIdx].id;
+        ctx.textAlign = "center";
+        var secs = Math.ceil(timeLeft);
+        if (mode === "duel") {
+          ctx.fillStyle = "#ffffff";
+          ctx.font = "800 22px Inter, 'Noto Sans Thai', sans-serif";
+          ctx.fillText("ยกที่ " + duelRound + "   (P1 " + duelWins[1] + " : " + duelWins[2] + " " + snakes[1].name + ")", CX, 31);
+          ctx.font = "600 13px Inter, 'Noto Sans Thai', sans-serif";
+          ctx.fillStyle = "#ff9f0a";
+          ctx.fillText("เหลือเวลา " + secs + "s", CX, 51);
+        } else if (suddenDeath) {
+          ctx.fillStyle = "rgba(255, 69, 58, 0.22)";
+          ctx.beginPath();
+          ctx.roundRect(CX - 135, 10, 270, 42, 12);
+          ctx.fill();
+          ctx.fillStyle = "#ff453a";
+          ctx.font = "800 18px Inter, 'Noto Sans Thai', sans-serif";
+          ctx.fillText("SUDDEN DEATH  " + secs + "s", CX, 38);
+        } else {
           ctx.fillStyle = "#f4f4f6";
-          ctx.font = "800 50px Inter, 'Noto Sans Thai', system-ui, sans-serif";
-          ctx.fillText(overText || "หยุดชั่วคราว", W / 2, H / 2 - 20);
-          ctx.font = "500 22px Inter, 'Noto Sans Thai', system-ui, sans-serif";
-          ctx.fillStyle = "rgba(244,244,246,0.68)";
-          ctx.fillText(
-            overText
-              ? "กดปุ่ม A หรือ START บนจอยเพื่อเริ่มรอบใหม่"
-              : "กด START เพื่อเล่นต่อ  •  กด B เพื่อกลับหน้าเลือกเกม",
-            W / 2,
-            H / 2 + 30
-          );
+          ctx.font = "800 26px Inter, system-ui, sans-serif";
+          ctx.fillText(secs + "s", CX, 34);
+          ctx.font = "600 12px Inter, 'Noto Sans Thai', sans-serif";
+          ctx.fillStyle = "rgba(244,244,246,0.5)";
+          ctx.fillText(MODES[memStore.modeIdx].name + "  •  สถิติสูงสุด " + memStore.career.bestScore, CX, 52);
+        }
+
+        var p2 = snakes[1];
+        var rightSnake = (!p2.isBot || mode === "duel") ? p2 : pickWinner(snakes);
+        ctx.textAlign = "right";
+        ctx.font = "800 20px Inter, 'Noto Sans Thai', sans-serif";
+        ctx.fillStyle = rightSnake.color;
+        var rightTag = (!p2.isBot || mode === "duel") ? rightSnake.name : ("จ่าฝูง: " + rightSnake.name);
+        ctx.fillText(rightTag + "  " + snakeTotalScore(rightSnake) + " แต้ม", W - 28, 30);
+        ctx.font = "600 13px Inter, 'Noto Sans Thai', sans-serif";
+        ctx.fillStyle = "rgba(244,244,246,0.68)";
+        if (!p2.isBot) {
+          var p2Skill = p2.skillCd <= 0 ? "B พร้อม" : ("B " + p2.skillCd.toFixed(1) + "s");
+          ctx.fillText("ยาว " + Math.floor(p2.length) + "  •  สอย " + p2.kills + "  •  " + p2Skill, W - 28, 50);
+        } else {
+          ctx.fillText("ยาว " + Math.floor(rightSnake.length) + "  •  สอย " + rightSnake.kills + "  •  START: หยุดชั่วคราว", W - 28, 50);
         }
       }
 
+      function drawPlayingScreen(now) {
+        ctx.save();
+        if (shakeTime > 0) {
+          var mag = shakeMag * (shakeTime / 0.25);
+          ctx.translate(randRange(-mag, mag), randRange(-mag, mag));
+        }
+        drawArenaWorld(now, 62);
+
+        // Floating world popups
+        ctx.textAlign = "center";
+        ctx.font = "800 16px Inter, 'Noto Sans Thai', sans-serif";
+        for (var pp = 0; pp < popups.length; pp++) {
+          var pop = popups[pp];
+          ctx.globalAlpha = clamp(pop.life / pop.maxLife, 0, 1);
+          ctx.fillStyle = pop.color;
+          ctx.fillText(pop.text, pop.x, pop.y);
+        }
+        ctx.globalAlpha = 1;
+        ctx.restore();
+
+        drawHud();
+
+        ctx.textAlign = "left";
+        ctx.font = "700 14px Inter, 'Noto Sans Thai', sans-serif";
+        for (var kf = 0; kf < killFeed.length; kf++) {
+          ctx.globalAlpha = Math.min(1, killFeed[kf].life);
+          ctx.fillStyle = killFeed[kf].color;
+          ctx.fillText(killFeed[kf].text, 24, 88 + kf * 22);
+        }
+        ctx.globalAlpha = 1;
+
+        if (announceTimer > 0 && !paused && countdownTimer <= 0) {
+          ctx.textAlign = "center";
+          ctx.globalAlpha = Math.min(1, announceTimer);
+          ctx.font = "800 32px Inter, 'Noto Sans Thai', sans-serif";
+          ctx.fillStyle = suddenDeath ? "#ff453a" : "#ffffff";
+          ctx.fillText(announceText, CX, 108);
+          ctx.globalAlpha = 1;
+        }
+
+        ctx.textAlign = "center";
+        ctx.font = "500 13px Inter, 'Noto Sans Thai', sans-serif";
+        ctx.fillStyle = "rgba(244,244,246,0.42)";
+        ctx.fillText("จอยซ้าย: เลี้ยว 360°  •  A ค้าง: เร่งสปีด  •  B: พุ่งทะลุร่าง + วางระเบิด  •  START: หยุด/ตั้งค่า", CX, H - 14);
+
+        // Pre-round 3-2-1 countdown overlay
+        if (countdownTimer > 0 && !paused) {
+          ctx.fillStyle = "rgba(6, 8, 16, 0.45)";
+          ctx.fillRect(0, 62, W, H - 62);
+          var countNum = Math.ceil(countdownTimer);
+          ctx.textAlign = "center";
+          ctx.font = "900 96px Inter, system-ui, sans-serif";
+          ctx.fillStyle = "#ffffff";
+          ctx.fillText(String(countNum), CX, CY + 24);
+          ctx.font = "700 22px Inter, 'Noto Sans Thai', sans-serif";
+          ctx.fillStyle = "#a8dcff";
+          ctx.fillText("เตรียมตัว! ใช้จอยซ้ายเลี้ยว 360°", CX, CY + 74);
+        }
+
+        // Duel intermission overlay
+        if (duelIntermission > 0 && !paused) {
+          ctx.fillStyle = "rgba(6, 8, 16, 0.68)";
+          ctx.fillRect(0, 62, W, H - 62);
+          ctx.textAlign = "center";
+          ctx.font = "800 44px Inter, 'Noto Sans Thai', sans-serif";
+          ctx.fillStyle = "#ffd60a";
+          ctx.fillText(duelBanner, CX, CY);
+        }
+
+        // Interactive Pause Menu
+        if (paused) {
+          ctx.fillStyle = "rgba(6, 8, 16, 0.8)";
+          ctx.fillRect(0, 0, W, H);
+          ctx.textAlign = "center";
+          ctx.font = "800 42px Inter, 'Noto Sans Thai', sans-serif";
+          ctx.fillStyle = "#ffffff";
+          ctx.fillText("หยุดชั่วคราว", CX, 146);
+
+          var bw = 420, bh = 52, gap = 12, sy = 192;
+          for (var i = 0; i < PAUSE_ITEMS.length; i++) {
+            var y = sy + i * (bh + gap);
+            var focused = pauseIdx === i;
+            drawPanel(CX - bw / 2, y, bw, bh, focused, i === 0 ? "#32d74b" : "#4f9dff");
+            ctx.textAlign = "center";
+            ctx.font = (focused ? "800" : "600") + " 20px Inter, 'Noto Sans Thai', sans-serif";
+            ctx.fillStyle = focused ? "#ffffff" : "rgba(244,244,246,0.78)";
+            ctx.fillText(PAUSE_ITEMS[i], CX, y + 33);
+
+            (function (idx) {
+              uiHits.push({
+                x: CX - bw / 2, y: y, w: bw, h: bh,
+                onClick: function () { pauseIdx = idx; handleMenuAction("a", 1); }
+              });
+            })(i);
+          }
+        }
+      }
+
+      function drawResultsScreen(now) {
+        drawArenaWorld(now, 0);
+        ctx.fillStyle = "rgba(6, 8, 16, 0.88)";
+        ctx.fillRect(0, 0, W, H);
+
+        ctx.textAlign = "center";
+        if (winnerInfo) {
+          ctx.fillStyle = winnerInfo.color;
+          ctx.font = "900 50px Inter, 'Noto Sans Thai', sans-serif";
+          ctx.fillText(winnerInfo.name + " คว้าแชมป์!", CX, 96);
+        }
+        if (newHighScore) {
+          ctx.fillStyle = "#ffd60a";
+          ctx.font = "800 20px Inter, 'Noto Sans Thai', sans-serif";
+          ctx.fillText("★ NEW HIGH SCORE: " + memStore.career.bestScore + " ★", CX, 132);
+        }
+
+        // Stats Table
+        var sorted = snakes.slice().sort(function (a, b) { return snakeTotalScore(b) - snakeTotalScore(a); });
+        var rowH = sorted.length > 6 ? 38 : 46;
+        var tw = 860, tx = CX - tw / 2, ty = sorted.length > 6 ? 150 : 162;
+        drawPanel(tx, ty, tw, 54 + sorted.length * rowH, false, "#4f9dff");
+
+        ctx.font = "700 14px Inter, 'Noto Sans Thai', sans-serif";
+        ctx.fillStyle = "rgba(244,244,246,0.5)";
+        ctx.textAlign = "left";
+        ctx.fillText("อันดับ", tx + 28, ty + 32);
+        ctx.fillText("ผู้เล่น", tx + 110, ty + 32);
+        ctx.textAlign = "right";
+        ctx.fillText("คะแนนรวม", tx + 440, ty + 32);
+        ctx.fillText("สอยคู่แข่ง", tx + 580, ty + 32);
+        ctx.fillText("ยาวสูงสุด", tx + 715, ty + 32);
+        ctx.fillText("ไอเทม", tx + tw - 28, ty + 32);
+
+        for (var r = 0; r < sorted.length; r++) {
+          var s = sorted[r];
+          var ry = ty + 68 + r * rowH;
+          ctx.font = (r === 0 ? "800" : "600") + " 18px Inter, 'Noto Sans Thai', sans-serif";
+          ctx.fillStyle = r === 0 ? "#ffd60a" : s.color;
+          ctx.textAlign = "left";
+          ctx.fillText("#" + (r + 1), tx + 28, ry);
+          ctx.fillText(s.name, tx + 110, ry);
+          ctx.textAlign = "right";
+          ctx.fillText(String(snakeTotalScore(s)), tx + 440, ry);
+          ctx.fillText(String(s.kills), tx + 580, ry);
+          ctx.fillText(String(Math.floor(s.maxLen)), tx + 715, ry);
+          ctx.fillText(String(s.relicsPicked), tx + tw - 28, ry);
+        }
+
+        // Bottom 3 Action Buttons
+        var bw = 260, gap = 24, totalW = bw * 3 + gap * 2, sx = CX - totalW / 2, by = 594;
+        for (var b = 0; b < RESULTS_ITEMS.length; b++) {
+          var bx = sx + b * (bw + gap);
+          var focused = resultsIdx === b;
+          drawPanel(bx, by, bw, 56, focused, b === 0 ? "#32d74b" : "#4f9dff");
+          ctx.textAlign = "center";
+          ctx.font = (focused ? "800" : "600") + " 19px Inter, 'Noto Sans Thai', sans-serif";
+          ctx.fillStyle = focused ? "#ffffff" : "rgba(244,244,246,0.78)";
+          ctx.fillText(RESULTS_ITEMS[b], bx + bw / 2, by + 35);
+
+          (function (idx) {
+            uiHits.push({
+              x: bx, y: by, w: bw, h: 56,
+              onClick: function () { resultsIdx = idx; handleMenuAction("a", 1); }
+            });
+          })(b);
+        }
+      }
+
+      // ---- Main Loop ----
       var last = performance.now();
       function loop(now) {
         var dt = Math.min(0.05, (now - last) / 1000);
         last = now;
-        update(dt);
-        draw(now);
+        uiHits = [];
+
+        pollMenuAxes(dt);
+
+        if (screen === "playing") {
+          if (!paused) {
+            updateArena(dt, false);
+            updateBgm(dt, countdownTimer <= 0 && duelIntermission <= 0, suddenDeath);
+          }
+          drawPlayingScreen(now);
+        } else {
+          var keepMatchFrozen =
+            screen === "results" || (screen === "settings" && settingsReturnScreen === "playing");
+          if (!keepMatchFrozen) {
+            updateArena(dt, true);
+          }
+          if (screen === "title") drawTitleScreen(now);
+          else if (screen === "loadout") drawLoadoutScreen(now);
+          else if (screen === "howto") drawHowToScreen(now);
+          else if (screen === "settings") drawSettingsScreen(now);
+          else if (screen === "results") drawResultsScreen(now);
+        }
+
         requestAnimationFrame(loop);
       }
 
-      startRound();
+      startAttract();
       DSSI.ready();
       requestAnimationFrame(loop);
     })();

@@ -47,6 +47,13 @@
       background: var(--accent); color: #0a0a0c; font-weight: 800; font-size: 15px; letter-spacing: 0.02em;
     }
     .title { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .hud-pill {
+      display: none; align-items: center; height: 28px; padding: 0 11px; border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08); border: 1px solid var(--border-strong);
+      color: var(--accent); font-size: 12px; font-weight: 700; white-space: nowrap; max-width: 42vw;
+      overflow: hidden; text-overflow: ellipsis;
+    }
+    .hud-pill.show { display: inline-flex; }
     .status { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text-2); }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); }
     .dot.live { background: var(--live); }
@@ -85,23 +92,36 @@
 
     /* Face buttons */
     .face { position: relative; width: min(46vh, 42vw, 240px); aspect-ratio: 1; }
+    .face.solo {
+      width: min(84vw, 480px); height: min(56vh, 220px); aspect-ratio: auto;
+      margin: 0 auto; display: flex; align-items: center; justify-content: center; gap: 18px;
+    }
     .btn {
       position: absolute; width: 40%; height: 40%; border-radius: 50%;
       background: var(--surface-2); border: 1px solid var(--border);
-      display: flex; align-items: center; justify-content: center;
-      color: var(--text-1); font-weight: 800; font-size: clamp(18px, 6vh, 28px);
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+      color: var(--text-1); font-weight: 800; font-size: clamp(18px, 6vh, 26px); line-height: 1;
+    }
+    .btn-sub {
+      font-size: clamp(9px, 2.2vh, 11px); font-weight: 700; letter-spacing: 0.04em;
+      color: var(--text-2); text-transform: uppercase; max-width: 86%;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     }
     .btn.on { color: var(--accent); transform: scale(0.95); }
+    .btn.on .btn-sub { color: var(--accent); }
+    .face.solo .btn { position: static; width: min(28vw, 130px); height: min(28vw, 130px); }
     .face[data-count="1"] .btn[data-b="a"] { left: 30%; top: 30%; }
-    .face[data-count="2"] .btn[data-b="a"] { right: 0; bottom: 8%; }
-    .face[data-count="2"] .btn[data-b="b"] { left: 0; top: 8%; }
-    .face[data-count="3"] .btn[data-b="a"] { right: 0; top: 30%; }
-    .face[data-count="3"] .btn[data-b="b"] { left: 30%; bottom: 0; }
-    .face[data-count="3"] .btn[data-b="x"] { left: 30%; top: 0; }
-    .face[data-count="4"] .btn[data-b="a"] { left: 30%; bottom: 0; }
-    .face[data-count="4"] .btn[data-b="b"] { right: 0; top: 30%; }
-    .face[data-count="4"] .btn[data-b="x"] { left: 0; top: 30%; }
-    .face[data-count="4"] .btn[data-b="y"] { left: 30%; top: 0; }
+    .face[data-count="2"] .btn[data-b="a"] { right: 2%; bottom: 6%; }
+    .face[data-count="2"] .btn[data-b="b"] { left: 2%; top: 6%; }
+    .face[data-count="3"] .btn,
+    .face[data-count="4"] .btn { width: 34%; height: 34%; font-size: clamp(16px, 5vh, 22px); }
+    .face[data-count="3"] .btn[data-b="a"] { right: 0; top: 33%; }
+    .face[data-count="3"] .btn[data-b="b"] { left: 33%; bottom: 0; }
+    .face[data-count="3"] .btn[data-b="x"] { left: 33%; top: 0; }
+    .face[data-count="4"] .btn[data-b="a"] { left: 33%; bottom: 0; }
+    .face[data-count="4"] .btn[data-b="b"] { right: 0; top: 33%; }
+    .face[data-count="4"] .btn[data-b="x"] { left: 0; top: 33%; }
+    .face[data-count="4"] .btn[data-b="y"] { left: 33%; top: 0; }
 
     /* Overlay states */
     .screen {
@@ -123,6 +143,7 @@
     <header class="topbar">
       <span class="badge" id="badge">P1</span>
       <span class="title" id="title">DSSI Game</span>
+      <span class="hud-pill" id="hudPill"></span>
       <span class="status"><span class="dot" id="dot"></span><span id="statusText">กำลังเชื่อมต่อ</span></span>
       <button class="start" data-b="start" id="startBtn">START</button>
     </header>
@@ -261,17 +282,58 @@
       function buildLayout(controller) {
         var c = controller || {};
         var left = $("left");
-        left.innerHTML = "";
-        left.appendChild(c.stick === "joystick" ? buildStick() : buildDpad());
         var face = $("face");
+        left.innerHTML = "";
+        if (c.stick === "none") {
+          left.style.display = "none";
+          face.classList.add("solo");
+        } else {
+          left.style.display = "";
+          face.classList.remove("solo");
+          left.appendChild(c.stick === "joystick" ? buildStick() : buildDpad());
+        }
         var buttons = (c.buttons && c.buttons.length ? c.buttons : ["a", "b"]).filter(function (b) {
           return ["a", "b", "x", "y"].indexOf(b) >= 0;
         }).slice(0, 4);
+        var labels = (c.labels && typeof c.labels === "object") ? c.labels : {};
         face.setAttribute("data-count", String(buttons.length || 1));
-        face.innerHTML = buttons.map(function (b) {
-          return '<div class="btn" data-b="' + b + '">' + b.toUpperCase() + "</div>";
-        }).join("");
-        face.querySelectorAll(".btn").forEach(bindButton);
+        face.innerHTML = "";
+        buttons.forEach(function (b) {
+          var btn = document.createElement("div");
+          btn.className = "btn";
+          btn.setAttribute("data-b", b);
+          var keySpan = document.createElement("span");
+          keySpan.textContent = b.toUpperCase();
+          btn.appendChild(keySpan);
+          if (typeof labels[b] === "string" && labels[b].trim()) {
+            var sub = document.createElement("span");
+            sub.className = "btn-sub";
+            sub.textContent = labels[b].trim().slice(0, 12);
+            btn.appendChild(sub);
+          }
+          face.appendChild(btn);
+          bindButton(btn);
+        });
+      }
+
+      function applyHud(hud) {
+        var pill = $("hudPill");
+        var text = hud && typeof hud.text === "string" ? hud.text.trim() : "";
+        pill.textContent = text;
+        pill.classList.toggle("show", !!text);
+        var accent = hud && typeof hud.accent === "string" ? hud.accent.trim() : "";
+        if (/^#[0-9a-f]{6}$/i.test(accent)) {
+          document.body.style.setProperty("--accent", accent);
+        } else {
+          document.body.style.removeProperty("--accent");
+        }
+      }
+
+      function releaseAll() {
+        Object.keys(state).forEach(function (k) {
+          if (state[k]) setBtn(k, false);
+        });
+        pressedBy = {};
       }
 
       bindButton($("startBtn"));
@@ -295,11 +357,21 @@
             $("badge").textContent = "P" + slot;
             $("title").textContent = String(msg.game || "DSSI Game");
             buildLayout(msg.controller);
+            applyHud(msg.hud);
             $("message").classList.remove("show");
             setStatus("เชื่อมต่อแล้ว", "live");
             buzz([30, 40, 30]);
           } else if (msg.type === "vibrate") {
-            buzz(Math.min(600, msg.ms | 0));
+            if (Array.isArray(msg.pattern) && msg.pattern.length) {
+              buzz(msg.pattern.map(function (n) { return Math.max(1, Math.min(600, n | 0)); }));
+            } else {
+              buzz(Math.min(600, msg.ms | 0));
+            }
+          } else if (msg.type === "controller") {
+            releaseAll();
+            buildLayout(msg.controller);
+          } else if (msg.type === "hud") {
+            applyHud(msg);
           } else if (msg.type === "ended") {
             closedForGood = true;
             setStatus("จบเกม", "err");

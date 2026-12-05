@@ -7,12 +7,14 @@
 
 pub mod protocol;
 pub mod registry;
+pub mod storage;
 
-use crate::config::{MAX_GAME_PLAYERS, GAME_PAD_MAX_VIBRATE_MS};
+use crate::config::{GAME_PAD_MAX_VIBRATE_MS, MAX_GAME_PLAYERS, MAX_VIBRATE_PATTERN_STEPS};
 use crate::error::{AppError, AppResult};
 use crate::remote::auth::{constant_time_eq, generate_session_token};
-use protocol::{GameInputPayload, GamePlayerSlot, GamePlayersPayload, PadClientMessage};
-use registry::GameManifest;
+use protocol::{GameInputPayload, GamePlayerSlot, GamePlayersPayload, PadClientMessage, PadHudState};
+use registry::{ControllerSpec, GameManifest};
+use serde_json::{Map, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -37,7 +39,9 @@ impl GameBridge for NoopGameBridge {
 /// Messages pushed from the hub to connected pads.
 #[derive(Debug, Clone)]
 pub enum PadOutbound {
-    Vibrate { session_id: u64, slot: u8, ms: u16 },
+    Vibrate { session_id: u64, slot: u8, pattern: Vec<u16> },
+    Controller { session_id: u64, slot: u8, controller: ControllerSpec },
+    Hud { session_id: u64, slot: u8, hud: PadHudState },
     Ended { session_id: u64 },
 }
 
@@ -48,6 +52,8 @@ struct GameSession {
     token: String,
     /// `slots[i]` = connection id currently holding player `i + 1`.
     slots: Vec<Option<u64>>,
+    controllers: Vec<ControllerSpec>,
+    huds: Vec<PadHudState>,
 }
 
 /// Thread-safe, cloneable Game Hub facade.
@@ -58,6 +64,7 @@ pub struct GameHub {
 
 struct GameHubInner {
     games_dirs: Mutex<Vec<PathBuf>>,
+    data_dir: Mutex<Option<PathBuf>>,
     session: Mutex<Option<GameSession>>,
     next_session_id: AtomicU64,
     next_conn_id: AtomicU64,
@@ -85,6 +92,7 @@ impl GameHub {
         Self {
             inner: Arc::new(GameHubInner {
                 games_dirs: Mutex::new(games_dirs),
+                data_dir: Mutex::new(storage::resolve_game_data_dir()),
                 session: Mutex::new(None),
                 next_session_id: AtomicU64::new(0),
                 next_conn_id: AtomicU64::new(0),
@@ -96,6 +104,11 @@ impl GameHub {
 
     pub fn set_games_dirs(&self, dirs: Vec<PathBuf>) {
         *self.inner.games_dirs.lock().unwrap_or_else(|p| p.into_inner()) = dirs;
+    }
+
+    #[cfg(test)]
+    pub fn set_data_dir(&self, dir: Option<PathBuf>) {
+        *self.inner.data_dir.lock().unwrap_or_else(|p| p.into_inner()) = dir;
     }
 
     /// Attaches the real host bridge after Tauri `AppHandle` becomes available.
@@ -131,6 +144,7 @@ impl GameHub {
 
         let id = self.inner.next_session_id.fetch_add(1, Ordering::Relaxed) + 1;
         let max = usize::from(game.max_players.min(MAX_GAME_PLAYERS));
+        let default_ctrl = game.controller.clone();
         let previous = {
             let mut guard = self.inner.session.lock().unwrap_or_else(|p| p.into_inner());
             let prev = guard.as_ref().map(|s| s.id);
@@ -140,6 +154,8 @@ impl GameHub {
                 game_dir,
                 token: generate_session_token(),
                 slots: vec![None; max],
+                controllers: vec![default_ctrl; max],
+                huds: vec![PadHudState::default(); max],
             });
             prev
         };
@@ -248,20 +264,127 @@ impl GameHub {
         }
     }
 
-    /// Game -> pad haptic feedback (clamped).
+    /// Returns the active slot's current controller layout & HUD so connecting phones sync immediately.
+    pub fn slot_welcome(&self, session_id: u64, slot: u8) -> Option<(ControllerSpec, PadHudState)> {
+        let guard = self.inner.session.lock().unwrap_or_else(|p| p.into_inner());
+        let s = guard.as_ref().filter(|s| s.id == session_id)?;
+        let idx = usize::from(slot.checked_sub(1)?);
+        let ctrl = s.controllers.get(idx)?.clone();
+        let hud = s.huds.get(idx).cloned().unwrap_or_default();
+        Some((ctrl, hud))
+    }
+
+    /// Loads saved JSON key-value pairs for the currently active game.
+    pub fn load_active_save_data(&self) -> Map<String, Value> {
+        let Some(game_id) = self.active().map(|a| a.game.id) else {
+            return Map::new();
+        };
+        let data_dir = self.inner.data_dir.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        match data_dir.as_deref() {
+            Some(dir) => storage::load_game_data(dir, &game_id),
+            None => Map::new(),
+        }
+    }
+
+    /// Persists JSON key-value pairs strictly under the currently active game's id.
+    pub fn save_active_data(&self, data: Map<String, Value>) -> AppResult<()> {
+        let game_id = self
+            .active()
+            .map(|a| a.game.id)
+            .ok_or_else(|| AppError::InvalidInput("ไม่มีเกมที่กำลังเล่นอยู่".to_string()))?;
+        let data_dir = self
+            .inner
+            .data_dir
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .ok_or_else(|| AppError::Process("ไม่พบโฟลเดอร์บันทึกข้อมูลเกม".to_string()))?;
+        storage::save_game_data(&data_dir, &game_id, &data)
+    }
+
+    /// Game -> pad haptic feedback (clamped). `slot == 0` broadcasts to all connected pads.
     pub fn vibrate(&self, slot: u8, ms: u16) -> AppResult<()> {
+        self.vibrate_pattern(slot, vec![ms])
+    }
+
+    /// Game -> pad vibration pattern (`slot == 0` = all players, `1..=2` = specific player).
+    pub fn vibrate_pattern(&self, slot: u8, pattern: Vec<u16>) -> AppResult<()> {
         let session_id = self
             .active()
             .map(|s| s.session_id)
             .ok_or_else(|| AppError::InvalidInput("ไม่มีเกมที่กำลังเล่นอยู่".to_string()))?;
-        if slot == 0 || slot > MAX_GAME_PLAYERS {
+        if slot > MAX_GAME_PLAYERS {
             return Err(AppError::InvalidInput("หมายเลขผู้เล่นไม่ถูกต้อง".to_string()));
         }
-        let ms = ms.clamp(1, GAME_PAD_MAX_VIBRATE_MS);
-        let _ = self
-            .inner
-            .outbound_tx
-            .send(PadOutbound::Vibrate { session_id, slot, ms });
+        let cleaned: Vec<u16> = pattern
+            .into_iter()
+            .take(MAX_VIBRATE_PATTERN_STEPS)
+            .map(|ms| ms.clamp(1, GAME_PAD_MAX_VIBRATE_MS))
+            .collect();
+        if cleaned.is_empty() {
+            return Ok(());
+        }
+        let _ = self.inner.outbound_tx.send(PadOutbound::Vibrate {
+            session_id,
+            slot,
+            pattern: cleaned,
+        });
+        Ok(())
+    }
+
+    /// Dynamically updates button layout/labels on a player's phone gamepad (`slot == 0` = all).
+    pub fn set_controller(&self, slot: u8, spec: ControllerSpec) -> AppResult<()> {
+        if slot > MAX_GAME_PLAYERS {
+            return Err(AppError::InvalidInput("หมายเลขผู้เล่นไม่ถูกต้อง".to_string()));
+        }
+        let clean = spec.sanitize();
+        let session_id = {
+            let mut guard = self.inner.session.lock().unwrap_or_else(|p| p.into_inner());
+            let s = guard
+                .as_mut()
+                .ok_or_else(|| AppError::InvalidInput("ไม่มีเกมที่กำลังเล่นอยู่".to_string()))?;
+            if slot == 0 {
+                for c in &mut s.controllers {
+                    *c = clean.clone();
+                }
+            } else if let Some(target) = s.controllers.get_mut(usize::from(slot - 1)) {
+                *target = clean.clone();
+            }
+            s.id
+        };
+        let _ = self.inner.outbound_tx.send(PadOutbound::Controller {
+            session_id,
+            slot,
+            controller: clean,
+        });
+        Ok(())
+    }
+
+    /// Updates the live status pill & accent color on a player's phone gamepad (`slot == 0` = all).
+    pub fn set_pad_hud(&self, slot: u8, text: String, accent: Option<String>) -> AppResult<()> {
+        if slot > MAX_GAME_PLAYERS {
+            return Err(AppError::InvalidInput("หมายเลขผู้เล่นไม่ถูกต้อง".to_string()));
+        }
+        let hud = PadHudState::sanitize(text, accent);
+        let session_id = {
+            let mut guard = self.inner.session.lock().unwrap_or_else(|p| p.into_inner());
+            let s = guard
+                .as_mut()
+                .ok_or_else(|| AppError::InvalidInput("ไม่มีเกมที่กำลังเล่นอยู่".to_string()))?;
+            if slot == 0 {
+                for h in &mut s.huds {
+                    *h = hud.clone();
+                }
+            } else if let Some(target) = s.huds.get_mut(usize::from(slot - 1)) {
+                *target = hud.clone();
+            }
+            s.id
+        };
+        let _ = self.inner.outbound_tx.send(PadOutbound::Hud {
+            session_id,
+            slot,
+            hud,
+        });
         Ok(())
     }
 
@@ -319,11 +442,22 @@ mod tests {
     #[test]
     fn session_slots_tokens_and_input_routing() {
         let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
-        let hub = GameHub::new(Some(temp_games()), rec.clone());
+        let games_dir = temp_games();
+        let data_dir = std::env::temp_dir().join(format!("dssi-gdata-{}", generate_session_token()));
+        let hub = GameHub::new(Some(games_dir.clone()), rec.clone());
+        hub.set_data_dir(Some(data_dir.clone()));
         assert_eq!(hub.list_games().len(), 1);
         assert!(hub.start_session("nope").is_err());
 
         let s = hub.start_session("pong").unwrap();
+        let mut save = Map::new();
+        save.insert("best".to_string(), Value::from(99));
+        hub.save_active_data(save).unwrap();
+        assert_eq!(
+            hub.load_active_save_data().get("best").and_then(|v| v.as_i64()),
+            Some(99)
+        );
+
         assert!(hub.validate_token("wrong").is_none());
         let (sid, _) = hub.validate_token(&s.token).unwrap();
 
@@ -341,5 +475,7 @@ mod tests {
 
         hub.end_session();
         assert!(hub.validate_token(&s.token).is_none(), "token revoked on end");
+        let _ = fs::remove_dir_all(&games_dir);
+        let _ = fs::remove_dir_all(&data_dir);
     }
 }

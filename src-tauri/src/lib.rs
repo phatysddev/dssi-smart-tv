@@ -20,8 +20,8 @@ use commands::bluetooth_commands::{
     scan_bluetooth_devices, set_bluetooth_power,
 };
 use commands::game_commands::{
-    end_game_session, game_pad_vibrate, get_game_session, list_games, start_game_session,
-    TauriGameBridge,
+    end_game_session, game_pad_vibrate, game_save_data, game_set_controller, game_set_pad_hud,
+    get_game_session, list_games, start_game_session, TauriGameBridge,
 };
 use commands::network_commands::{connect_wifi, disconnect_wifi, get_wifi_status, set_wifi_enabled};
 use commands::overlay_commands::{close_overlay_settings, toggle_settings};
@@ -181,6 +181,9 @@ pub fn run() {
             get_game_session,
             end_game_session,
             game_pad_vibrate,
+            game_save_data,
+            game_set_controller,
+            game_set_pad_hud,
             quit_launcher
         ])
         .build(tauri::generate_context!())
